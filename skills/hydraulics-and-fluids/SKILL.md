@@ -52,3 +52,7 @@ that show up later as stuck pipe or instability, not as an immediate alert.
 - "I can't judge cleaning without inclination — on a 70° section the vertical answer is wrong."
 - "That mud weight change fails the envelope; it isn't a trade-off, it's a violation."
 - "Gas-cut mud makes this ECD read optimistic; no mud/gas model exists, so treat the margin as unverified."
+- "This ECD uses the mud weight you gave me and adds annular pressure loss; it does not correct
+  for downhole temperature or compression. On an HPHT or deepwater well that error can exceed
+  the whole margin, so treat the ECD-to-gradient figure as unverified until a downhole density
+  is supplied."

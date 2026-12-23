@@ -33,6 +33,19 @@ the claim is checkable.
 ## Known model gaps
 
 - No mud/gas model, so gas-cut mud makes ECD and MAASP read optimistic.
+- **ECD is computed from the mud weight supplied, with no downhole density correction.**
+  `equivalent_circulating_density_ppg` is `APL / (TVD x 0.052) + MW`: it adds the annular
+  pressure loss to whatever mud weight the caller passes and models no thermal expansion or
+  compression of the fluid. A surface mud weight is not the density in the annulus - heating
+  thins the fluid and compression squeezes it - so in a deepwater or HPHT well the reported
+  ECD and its margin to the fracture gradient carry an error the formula cannot see, and the
+  error is largest exactly where the window is tightest.
+  Accepted because plugging in an industry-average expansion coefficient would put a
+  fabricated number inside a safety margin, which is the one place this pack refuses to guess.
+  Closing it needs the fluid's own thermal-expansion and compressibility behaviour plus a
+  temperature and pressure profile, supplied by the operator; until then the hydraulics skill
+  is written to say the ECD margin is unverified on an HPHT or deepwater well, and the
+  signature is pinned by `test_ecd_takes_no_downhole_density_input`.
 - The stuck-pipe mechanism classifier is heuristic, not a trained model; its weights are
   engineering defaults.
 - The PWD kick residual reaches well control one cycle late (agents run concurrently).

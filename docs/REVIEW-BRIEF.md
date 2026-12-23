@@ -104,6 +104,20 @@ Currently global rules of thumb, which is wrong for at least half of them:
 | Optimisation WOB 3 klbf / RPM 5 / vibration 0.7 / 2% | 2% ROP is inside formation noise. Require persistence over footage, net of MSE and vibration cost? |
 | Directional WSF 1.5 / 1.0, 25 ft, 5 ft | Matches common ISCWSA practice, but for high-consequence offsets 1.5 is often the stop. Confirm |
 
+### 2.5 ECD reference density
+
+`equivalent_circulating_density_ppg` is `APL / (TVD x 0.052) + MW` with MW as supplied - no
+thermal expansion or compression of the mud, so on a deepwater or HPHT well the ECD and its
+margin to the fracture gradient carry an error the formula cannot see.
+
+| Question | Where it stands |
+|---|---|
+| Should ECD use a downhole density rather than the surface mud weight? | **Open.** Needs the
+fluid's thermal-expansion and compressibility behaviour and a temperature-pressure profile per
+well; an average coefficient inside a safety margin is the one thing this pack will not guess.
+If you tell me the model and the inputs you trust, it becomes a delivered parameter, not a
+default. |
+
 ## 3 - What was checked and holds
 
 Transcription is consistent: every value quoted here matches `docs/THRESHOLDS-TRACE.md` and the live

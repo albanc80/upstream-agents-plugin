@@ -681,3 +681,14 @@ def test_authored_values_are_declared_as_authored() -> None:
     assert "max_flow_rate_gpm" in declared
     assert "losses.advisory_bbl" in declared and "losses.alert_bbl" in declared
     assert "losses.flow_equivalent_gpm_per_bbl" in declared
+
+def test_ecd_takes_no_downhole_density_input() -> None:
+    """Pins the documented gap (BOUNDARIES.md): ECD is surface MW plus APL only.
+
+    If a downhole density correction is added, this fails and the documentation must change
+    with it - the gap is either documented or closed, never forgotten.
+    """
+    import inspect
+    params = list(inspect.signature(pm.equivalent_circulating_density_ppg).parameters)
+    assert params == ["mud_weight_ppg", "annular_pressure_loss_psi", "tvd_ft"]
+    assert pm.equivalent_circulating_density_ppg(12.0, 300.0, 10000.0) == 12.0 + 300.0 / (10000.0 * 0.052)
