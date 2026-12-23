@@ -122,7 +122,7 @@ skills/              11 Agent Skills (SKILL.md + references)
 src/agents/          17 agent contracts: tier, veto, thresholds, citations
 src/policies/        safety envelope, veto matrix, never-do list, site defaults
 servers/advisory_core deterministic advisory spine — 16 MCP tools, 33 formulas
-tests/               144 tests: parity, behaviour, audit regressions, site intake, claim guard
+tests/               145 tests: parity, behaviour, audit regressions, site intake, claim guard
 examples/            gas-influx walkthrough — 18 asserted values, runs in CI
 docs/                INSTALL, BOUNDARIES, THRESHOLDS-TRACE, REVIEW-BRIEF
 tools/validate.py    manifest + contract + skill + provenance gate

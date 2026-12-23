@@ -782,3 +782,16 @@ def test_surface_ecd_formula_is_unchanged_and_the_correction_lives_beside_it() -
     assert params == ["mud_weight_ppg", "annular_pressure_loss_psi", "tvd_ft"]
     assert pm.equivalent_circulating_density_ppg(12.0, 300.0, 10000.0) == 12.0 + 300.0 / (10000.0 * 0.052)
     assert hasattr(pm, "downhole_mud_weight_ppg") and hasattr(pm, "ecd_from_downhole_density_ppg")
+
+def test_weak_inputs_raise_rather_than_return_a_plausible_number() -> None:
+    """Four silent reads from the formula review: bad input returned a normal-looking number."""
+    with pytest.raises(ValueError, match="shut-in"):
+        pm.kill_mud_weight_ppg(12.0, -260.0, 10_000.0)  # used to give 11.5 ppg
+    with pytest.raises(ValueError, match="current mud weight"):
+        pm.final_circulating_pressure_psi(500.0, 12.5, 0.0)  # used to return SCR
+    with pytest.raises(ValueError, match="gamma-ray"):
+        pm.vshale_linear(85.0, gr_min=150.0, gr_max=20.0)  # used to return 0.0 (clean sand)
+    with pytest.raises(ValueError, match="ROP"):
+        pm.teale_mse_psi(25.0, 120.0, 8000.0, 8.5, 0.0)  # used to return 0.0
+    with pytest.raises(ValueError, match="bit size"):
+        pm.teale_mse_psi(25.0, 120.0, 8000.0, 0.0, 60.0)  # used to return 0.0

@@ -20,6 +20,12 @@ the platform return identical numbers for identical inputs, with FOUR deliberate
     It is applied to 30 degrees of inclination and refuses above that: a cuttings bed governs
     there and this ratio does not describe it.
 
+Input validation raises rather than returning a plausible number in four further places where the
+reference returns silently: a negative SIDPP in kill_mud_weight_ppg (returned a kill weight below
+the current mud weight), a non-positive current mud weight in final_circulating_pressure_psi
+(returned the slow circulating rate), reversed gamma-ray endpoints in vshale_linear (returned 0.0,
+clean sand) and zero ROP or bit size in teale_mse_psi (returned 0.0 psi).
+
 The reference implementation still has these errors; fix them there too, or the next re-copy
 brings them back.
 
@@ -190,6 +196,11 @@ def kill_mud_weight_ppg(current_mud_weight_ppg: float, sidpp_psi: float, tvd_ft:
             f"kill mud weight needs a positive true vertical depth; got tvd_ft={tvd_ft}. "
             "Returning the current mud weight would be indistinguishable from a real kill weight."
         )
+    if sidpp_psi < 0:
+        raise ValueError(
+            f"shut-in drill pipe pressure must be non-negative psi; got {sidpp_psi}. "
+            "A negative SIDPP would return a kill weight below the current mud weight."
+        )
     return current_mud_weight_ppg + sidpp_psi / (tvd_ft * PRESSURE_GRADIENT_CONSTANT)
 
 
@@ -208,7 +219,10 @@ def final_circulating_pressure_psi(
 ) -> float:
     """FCP = SCR x (W2 / W1)."""
     if current_mud_weight_ppg <= 0:
-        return slow_circulating_rate_psi
+        raise ValueError(
+            f"FCP needs a positive current mud weight; got {current_mud_weight_ppg}. "
+            "Returning the slow circulating rate would read as a real final circulating pressure."
+        )
     return slow_circulating_rate_psi * (kill_mud_weight_ppg / current_mud_weight_ppg)
 
 
@@ -270,9 +284,13 @@ def teale_mse_psi(
     (480 N T / (d^2 ROP)); this function divides by pi d^2 / 4, so 480 here made the rotary
     part 4/pi too high. The reference implementation carries the same error - see the header.
     """
+    if bit_size_in <= 0:
+        raise ValueError(f"bit size must be positive inches; got {bit_size_in}")
+    if rop_ft_hr <= 0:
+        raise ValueError(
+            f"ROP must be positive ft/hr; got {rop_ft_hr}. Returning 0.0 would read as a real MSE."
+        )
     bit_area_in2 = math.pi / 4.0 * bit_size_in**2
-    if bit_area_in2 <= 0 or rop_ft_hr <= 0:
-        return 0.0
     return (wob_klbf * 1000.0 / bit_area_in2) + (
         120.0 * math.pi * rpm * torque_ft_lbf / (bit_area_in2 * rop_ft_hr)
     )
@@ -284,7 +302,10 @@ def teale_mse_psi(
 def vshale_linear(gr_api: float, gr_min: float = 20.0, gr_max: float = 150.0) -> float:
     """Linear shale volume from gamma ray (clamped 0-1)."""
     if gr_max <= gr_min:
-        return 0.0
+        raise ValueError(
+            f"gamma-ray endpoints are reversed: gr_max ({gr_max}) must exceed gr_min ({gr_min}). "
+            "Returning 0.0 would read as clean sand."
+        )
     return max(0.0, min(1.0, (gr_api - gr_min) / (gr_max - gr_min)))
 
 
