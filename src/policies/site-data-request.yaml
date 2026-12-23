@@ -1,0 +1,184 @@
+# ---------------------------------------------------------------------------
+# Site data request - the questions this pack asks instead of guessing.
+#
+# Every item exists because a shipped default stands in for an answer the pack cannot know.
+# Nothing here is a live feed: all of it is static well-programme or policy data.
+#
+# `sets` names the policy path an answer replaces (slash-separated so the dotted calibration
+# keys stay intact). `clears_default` names the calibration key that stops being a default once
+# the item is answered. Only ids declared here can override anything - the server refuses any
+# other name, so a typo cannot silently write a number into a safety limit.
+# ---------------------------------------------------------------------------
+schema: upstream-agents-plugin/site-request/v1
+id: site-data-request
+title: Site data request
+
+groups:
+  - id: window
+    priority: blocking
+    title: Mud-weight window (pore pressure to fracture gradient)
+    why: >
+      The envelope checks every proposal against a fixed 9.0-14.5 ppg window. On a deepwater or
+      HPHT well the real window is narrow and moves with depth, so a proposal can be certified
+      against limits that are wrong - in both directions.
+    items:
+      - id: mud_weight_window_min_ppg
+        question: What is the minimum mud weight for this section - pore-pressure EMW plus your overbalance margin, in ppg?
+        unit: ppg
+        kind: policy_override
+        sets: limits/mud_weight_window/min_ppg
+        clears_default: mud_weight_window
+        range: [6.0, 20.0]
+        example: 12.9
+        source: well programme (pore pressure) + your overbalance policy
+        replaces: the fixed 9.0 ppg lower bound
+      - id: mud_weight_window_max_ppg
+        question: What is the maximum mud weight for this section - fracture gradient minus your margin, in ppg?
+        unit: ppg
+        kind: policy_override
+        sets: limits/mud_weight_window/max_ppg
+        clears_default: mud_weight_window
+        range: [6.0, 22.0]
+        example: 14.1
+        source: fracture gradient (LOT/FIT, seismic, offset) + your margin policy
+        replaces: the fixed 14.5 ppg upper bound
+      - id: downhole_density_basis
+        question: >
+          For ECD, do you want to supply a downhole density per section (from your own hydraulics
+          model), or give the pack the fluid's PVT terms so it corrects surface density downhole?
+        unit: choice
+        kind: record
+        choices: [supplied_downhole_density, pvt_correction]
+        example: supplied_downhole_density
+        source: fluids engineer
+        replaces: nothing by itself - it decides which inputs are required per call
+
+  - id: equipment
+    priority: limits
+    title: Rig equipment ceilings
+    why: >
+      These are placeholders transcribed from the engine's defaults. A ceiling below what the rig
+      runs refuses legitimate proposals; one above it certifies work the rig cannot do.
+    items:
+      - id: max_flow_rate_gpm
+        question: What is the maximum circulating flow rate the rig can deliver for this well, in gpm?
+        unit: gpm
+        kind: policy_override
+        sets: limits/equipment/max_flow_rate_gpm
+        clears_default: max_flow_rate_gpm
+        range: [50.0, 3000.0]
+        example: 850.0
+        source: rig pump schedule - min(pump liner, surface equipment, relief setting) minus margin
+        replaces: the authored 1000 gpm placeholder
+      - id: max_standpipe_pressure_psi
+        question: What is the maximum standpipe pressure for this rig and BHA, in psi?
+        unit: psi
+        kind: policy_override
+        sets: limits/equipment/max_standpipe_pressure_psi
+        range: [1000.0, 10000.0]
+        example: 5000.0
+        source: rig rating and the limiting item (pump, standpipe, top drive, BHA)
+        replaces: the 4000 psi default
+      - id: max_wob_klbs
+        question: What is the maximum weight on bit for this hole size and BHA, in klbs?
+        unit: klbs
+        kind: policy_override
+        sets: limits/equipment/max_wob_klbs
+        range: [5.0, 120.0]
+        example: 45.0
+        source: BHA and bit manufacturer envelope
+        replaces: the 40 klbs default
+      - id: max_rpm
+        question: What is the maximum rotary speed for this BHA, in rpm?
+        unit: rpm
+        kind: policy_override
+        sets: limits/equipment/max_rpm
+        range: [30.0, 300.0]
+        example: 180.0
+        source: motor, BHA and pipe limits, plus the vibration envelope
+        replaces: the 180 rpm default
+      - id: max_torque_ft_lbs
+        question: What is the maximum surface torque for this string, in ft-lbs?
+        unit: ft_lbs
+        kind: policy_override
+        sets: limits/equipment/max_torque_ft_lbs
+        range: [1000.0, 80000.0]
+        example: 22000.0
+        source: make-up torque and pipe body limits minus margin
+        replaces: the 15000 ft-lbs default
+      - id: h2s_alarm_ppm
+        question: What is the H2S alarm threshold and the jurisdiction that sets it, in ppm?
+        unit: ppm
+        kind: policy_override
+        sets: limits/regulatory/h2s_alarm_ppm
+        range: [1.0, 100.0]
+        example: 10.0
+        source: operating jurisdiction (BSEE, NORSOK, or operator standard)
+        replaces: the 10 ppm default
+
+  - id: losses
+    priority: limits
+    title: Loss classes and the pit-gain cap
+    why: >
+      The loss ladder and its rate classes were authored here because the contract defines none.
+      The pit-gain cap is a fraction of kick tolerance, which is a well-control policy decision.
+    items:
+      - id: loss_seepage_max_bbl_hr
+        question: Above what loss rate does your standard call a loss seepage rather than partial, in bbl/hr?
+        unit: bbl_hr
+        kind: policy_override
+        sets: limits/losses/seepage_max_bbl_hr
+        clears_default: losses.seepage_max_bbl_hr
+        range: [1.0, 100.0]
+        example: 10.0
+        source: operator loss-classification standard
+        replaces: the 10 bbl/hr authored boundary
+      - id: loss_partial_max_bbl_hr
+        question: Above what loss rate does your standard call a loss severe, in bbl/hr?
+        unit: bbl_hr
+        kind: policy_override
+        sets: limits/losses/partial_max_bbl_hr
+        clears_default: losses.partial_max_bbl_hr
+        range: [5.0, 500.0]
+        example: 50.0
+        source: operator loss-classification standard
+        replaces: the 50 bbl/hr authored boundary
+      - id: pit_gain_kick_tolerance_fraction
+        question: What fraction of the section's kick tolerance do you allow as a pit-gain cap before a volumetric escalation, 0 to 1?
+        unit: fraction
+        kind: policy_override
+        sets: calibration/defaults/pit_gain.kick_tolerance_fraction/value
+        clears_default: pit_gain.kick_tolerance_fraction
+        range: [0.1, 1.0]
+        example: 0.5
+        source: well-control policy
+        replaces: the 0.5 industry-average default
+
+# Inputs the pack needs on each call but cannot store as one number: they change with the
+# section or the well. site_data_request returns this list so the assistant can say what to
+# attach; they are not stored and never override a policy value.
+per_call_inputs:
+  - id: downhole_ecd_ppg
+    question: If downhole_density_basis is supplied_downhole_density, what is the annular density at the shoe (ppg)?
+    used_by: compute equivalent_circulating_density_ppg, ECD-to-fracture-gradient margin
+    note: Without it, ECD is computed from the surface mud weight and the skill must say the margin is unverified on an HPHT or deepwater well.
+  - id: kick_tolerance_volume_bbl
+    question: What is the kick tolerance for this section, in bbl?
+    used_by: well_control_assess (volumetric cap)
+    note: Per section - pass it on every assess call.
+  - id: hole_diameter_in
+    question: What is the hole diameter for this section, in inches?
+    used_by: well_control_assess (influx height)
+    note: With pipe OD it gives influx height in ft, and makes the fixed 2/5 bbl gain defensible per hole size.
+  - id: pipe_od_in
+    question: What is the pipe or collar outside diameter in the open hole, in inches?
+    used_by: well_control_assess (influx height)
+    note: Same call as hole diameter.
+  - id: pvt_temperature_pressure
+    question: If downhole_density_basis is pvt_correction, what are bottomhole and mudline temperature, the fluid's thermal expansion and compressibility, and its reference density?
+    used_by: downhole density correction (not implemented - recorded as a gap)
+    note: Recorded as a gap in docs/BOUNDARIES.md; supplying this would make it implementable.
+  - id: recorded_channel_data
+    question: Can you provide a few hours of recorded channels - ECD/PWD, flow, pit, gas, torque, SPP - with sample rates and units?
+    used_by: qse_score_sample (min_data_quality_to_act, currently unverified at 0.95)
+    note: Calibration, not blocking - the floor cannot be measured without recorded distributions.

@@ -135,6 +135,9 @@ def _calibrated(payload: dict[str, Any]) -> dict[str, Any]:
     payload.setdefault("defaults_in_use", model.defaults_in_use())
     payload.setdefault("calibration_note", model.calibration_note())
     payload.setdefault("site_validated", model.envelope_site_validated())
+    payload.setdefault(
+        "site_overrides_in_force", [o["id"] for o in model.site_overrides_in_force()]
+    )
     return payload
 
 
@@ -183,6 +186,7 @@ def list_capabilities() -> dict[str, Any]:
             "list_capabilities", "list_channels", "list_formulas", "compute",
             "qse_score_sample", "check_safety_envelope", "route_autonomy",
             "negotiate", "well_control_assess", "audit_append", "audit_trace",
+            "list_calibration", "site_data_request", "site_intake",
         ],
         "formulas_available": len(FORMULAS),
         "envelope_site_validated": model.envelope_site_validated(),
@@ -209,6 +213,57 @@ def list_calibration() -> dict[str, Any]:
         "note": model.calibration_note(),
         "site_validated": model.envelope_site_validated(),
     }
+
+
+@mcp.tool()
+def site_data_request() -> dict[str, Any]:
+    """Ask the end user for the site values this pack needs instead of guessing.
+
+    Returns the questions in order - blocking first (deepwater/HPHT), then limits, then
+    calibration - each with its unit, accepted range, source and what it replaces, plus what is
+    still outstanding. Ask the user the missing ones in one batch with units, then record the
+    answers with site_intake. Nothing requested here is a live feed: it is static well-programme
+    or policy data. This pack never supplies a site answer itself - an industry average inside a
+    safety limit is the failure this request exists to prevent.
+    """
+    ready = model.site_readiness()
+    return {
+        "how_to_answer": (
+            "Ask the user the missing_blocking questions in one batch, plainly and with units, "
+            "then call site_intake(answers={item_id: value}). Report what is recorded and what is "
+            "still a default."
+        ),
+        "items": ready["items"],
+        "per_call_inputs": ready["per_call_inputs"],
+        "answered": ready["answered"],
+        "missing_blocking": ready["missing_blocking"],
+        "missing_other": ready["missing_other"],
+        "blocking_complete": ready["blocking_complete"],
+        "ready_for_deepwater_hpht_use": ready["ready_for_deepwater_hpht_use"],
+        "site_validated": ready["site_validated"],
+        "overrides_in_force": ready["overrides_in_force"],
+        "defaults_in_use": ready["defaults_in_use"],
+        "site_data_path": str(model.site_data_path()),
+    }
+
+
+@mcp.tool()
+def site_intake(answers: dict[str, Any] | None = None, well: str | None = None) -> dict[str, Any]:
+    """Record site values the pack asked for, and report what is still missing.
+
+    Call with no arguments to read readiness. Pass {item_id: value} - ids exactly as returned by
+    site_data_request, numbers inside their accepted ranges - to record answers. Any unknown id,
+    out-of-range number, value off the choice list or inverted mud-weight window refuses the
+    whole submission and writes nothing. Each recorded answer replaces the packaged default it
+    names, and every tool response then discloses it in site_overrides_in_force.
+    """
+    try:
+        if answers is None:
+            ready = model.site_readiness()
+            return {**ready, "site_data_path": str(model.site_data_path())}
+        return model.submit_site_answers(answers, well=well)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool()
@@ -336,7 +391,7 @@ def check_safety_envelope(
     physically unsafe). Alerts and advisories only face the H2S regulatory check, because
     they must always reach a human.
     """
-    return model.check_envelope(
+    return _calibrated(model.check_envelope(
         parameters,
         action_type=action_type,
         confidence=confidence,
@@ -344,7 +399,7 @@ def check_safety_envelope(
         h2s_ppm=h2s_ppm,
         rig_ecd_ppg=rig_ecd_ppg,
         quality=quality,
-    )
+    ))
 
 
 @mcp.tool()
@@ -470,9 +525,13 @@ def selftest() -> int:
     checks.append(("agent contracts", len(contracts) == 17, f"{len(contracts)} found"))
 
     skills = sorted((root / "skills").glob("*/SKILL.md"))
-    checks.append(("skills", len(skills) == 10, f"{len(skills)} found"))
+    checks.append(("skills", len(skills) == 11, f"{len(skills)} found"))
 
     checks.append(("formulas", len(FORMULAS) == 31, f"{len(FORMULAS)} available"))
+    items = model.site_request_items()
+    blocking = [i for i in items if i.get("priority") == "blocking"]
+    checks.append(("site request catalogue", len(items) >= 12 and bool(blocking),
+                   f"{len(items)} items, {len(blocking)} blocking"))
 
     # Exercises the YAML policy load path, which is where a bad install fails first.
     try:
@@ -502,6 +561,8 @@ _CLI_TOOLS: dict[str, Any] = {
     "well_control_assess": well_control_assess,
     "audit_append": audit_append,
     "audit_trace": audit_trace,
+    "site_data_request": site_data_request,
+    "site_intake": site_intake,
 }
 
 

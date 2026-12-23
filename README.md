@@ -26,6 +26,7 @@ It never touches the rig.
 | Perforation, stages, lift, decline, integrity | Stage and cluster checks, screenout, loading, decline, SCP | `completions-and-production` |
 | Channels, units, mnemonics, timestamps | Six-check quality score and the specific defect | `data-quality-and-standards` |
 | Who may act, conflicting advice, audit trail | Tier precedence, veto outcome, routing, chained record | `agentic-coordination` |
+| What the pack still needs from you before it can check a deepwater/HPHT well | The open questions, blocking first, and what each answer replaces | `site-readiness` |
 | Anything spanning several domains | One specialist, chosen after the quality gate | `upstream-ops` |
 
 ### What it identifies
@@ -95,7 +96,9 @@ optimisation). The lower tier wins a conflict; safety outranks confidence.
 - **No safety verdict from prose.** The gates are tools; a skill that skips one is a defect.
 - **No invented thresholds.** Every number traces to a module and line in
   [`docs/THRESHOLDS-TRACE.md`](docs/THRESHOLDS-TRACE.md).
-- **No site limits.** `site_validated` stays false until a named well supplies real ones.
+- **No site limits, and no guessed ones.** `site_validated` stays false until a named well
+  supplies real values through `site_intake`; the pack asks for them (`site_data_request`)
+  instead of assuming them.
 
 ## Status
 
@@ -115,11 +118,11 @@ optimisation). The lower tier wins a conflict; safety outranks confidence.
 ```
 plugin.json          Agent Plugins v1 manifest
 mcp.json             declares the advisory-core stdio server
-skills/              10 Agent Skills (SKILL.md + references)
+skills/              11 Agent Skills (SKILL.md + references)
 src/agents/          17 agent contracts: tier, veto, thresholds, citations
 src/policies/        safety envelope, veto matrix, never-do list, site defaults
-servers/advisory_core deterministic advisory spine — 11 MCP tools, 31 formulas
-tests/               100 tests: parity, behaviour, audit regressions, claim guard
+servers/advisory_core deterministic advisory spine — 14 MCP tools, 31 formulas
+tests/               112 tests: parity, behaviour, audit regressions, site intake, claim guard
 examples/            gas-influx walkthrough — 18 asserted values, runs in CI
 docs/                INSTALL, BOUNDARIES, THRESHOLDS-TRACE, REVIEW-BRIEF
 tools/validate.py    manifest + contract + skill + provenance gate

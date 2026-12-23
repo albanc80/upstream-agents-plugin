@@ -5,7 +5,7 @@ What this package refuses to do, and why. These are non-goals, not configuration
 ## No actuation
 
 No tool writes a setpoint, commands a BOP or choke, or executes an approved recommendation. The
-advisory server has eleven tools and none of them has that capability. `route_autonomy` can
+advisory server has fourteen tools and none of them has that capability. `route_autonomy` can
 return `auto_execute` because the engine would, and it then says plainly that this pack never executes.
 
 ## No safety verdict from prose
@@ -22,6 +22,17 @@ Every number in `src/agents/` and `src/policies/` is transcribed from the engine
 contract threshold has no trace entry. Where the implementation and its own specification
 disagree — the tier table, the gas signal, the unreachable alert level 5 — the disagreement is
 recorded rather than resolved silently.
+
+## Site values are requested, not assumed
+
+`site_data_request` asks the operator for the well and policy values a shipped default stands in
+for, and `site_intake` records them. It can only write the ids the catalogue in
+`src/policies/site-data-request.yaml` declares, each at its declared path, and refuses an
+unknown id, an out-of-range number or an inverted mud-weight window without writing anything.
+Nothing it writes can raise an autonomy ceiling, add a tool, disable a check or change the
+alert ladder: it replaces limit values only. `site_validated` becomes true only when every
+policy-level limit has been supplied this way, and the remaining defaults stay named in
+`defaults_in_use`.
 
 ## Defaults are not limits
 

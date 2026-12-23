@@ -51,6 +51,10 @@ an **industry-average default standing in for your policy**. Defaults are listed
 **Until these are replaced, every answer is an industry-average answer.** That is the honest reading
 of `site_validated: false`.
 
+The pack now **asks for these itself**: `site_data_request` returns them as questions with units
+and ranges, and `site_intake` records an answer and replaces the default it names. Until it does,
+every tool response lists the defaults still in force.
+
 ### 2.1 The basis of escalation
 
 | Question | Where it stands |

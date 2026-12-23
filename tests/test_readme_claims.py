@@ -92,5 +92,5 @@ def test_the_counts_quoted_are_real() -> None:
     assert "17 agent contracts" in _readme()
 
     skills = list((ROOT / "skills").glob("*/SKILL.md"))
-    assert len(skills) == 10
-    assert "10 Agent Skills" in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert len(skills) == 11
+    assert "11 Agent Skills" in (ROOT / "README.md").read_text(encoding="utf-8")

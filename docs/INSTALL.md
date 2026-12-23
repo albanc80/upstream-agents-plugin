@@ -32,8 +32,8 @@ a client's MCP startup timeout:
 uv run --script servers/advisory_core/main.py --selftest
 ```
 
-Expect five `[OK]` lines and `selftest OK`. It checks the install as well as warming it — 17
-contracts, 10 skills, 31 formulas and the policy YAML — and exits non-zero if any is missing. If a
+Expect six `[OK]` lines and `selftest OK`. It checks the install as well as warming it — 17
+contracts, 11 skills, 31 formulas, the site request catalogue and the policy YAML — and exits non-zero if any is missing. If a
 client still times out on its very first launch, raise its startup allowance (Codex:
 `startup_timeout_sec` in `config.toml`).
 

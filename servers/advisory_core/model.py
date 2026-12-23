@@ -13,8 +13,10 @@ sequence number). Same arithmetic, no hidden state to go stale between calls.
 
 from __future__ import annotations
 
+import copy
 import os
 import statistics
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -85,31 +87,275 @@ def agent_ids() -> frozenset[str]:
     return frozenset(found)
 
 
+# --- Site data: what the operator supplies, and where it replaces a default ----------------
+
+_SITE_REQUEST_FILE = "src/policies/site-data-request.yaml"
+
+
+def request_catalogue() -> dict[str, Any]:
+    """The questions this pack asks instead of guessing - src/policies/site-data-request.yaml."""
+    return _load(_SITE_REQUEST_FILE) or {}
+
+
+def site_request_items() -> list[dict[str, Any]]:
+    """Flat list of request items, each carrying its group's title, priority and reason."""
+    out: list[dict[str, Any]] = []
+    for group in request_catalogue().get("groups", []) or []:
+        for item in group.get("items", []) or []:
+            entry = dict(item)
+            entry["group"] = group.get("id")
+            entry["group_title"] = group.get("title")
+            entry["priority"] = group.get("priority", "limits")
+            entry["why"] = " ".join(str(group.get("why", "")).split())
+            out.append(entry)
+    return out
+
+
+def per_call_inputs() -> list[dict[str, Any]]:
+    """Inputs that change per section or per well and therefore cannot be stored as one number."""
+    return list(request_catalogue().get("per_call_inputs", []) or [])
+
+
+def site_data_dir() -> Path:
+    """The directory that survives a plugin update - same resolution as the audit trail."""
+    for var in ("ADVISORY_DATA_DIR", "PLUGIN_DATA", "CLAUDE_PLUGIN_DATA"):
+        value = os.environ.get(var)
+        if value and "${" not in value:
+            return Path(value)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "upstream-agents-plugin"
+
+
+def site_data_path() -> Path:
+    return site_data_dir() / "site-data.yaml"
+
+
+def site_answers() -> dict[str, dict[str, Any]]:
+    """Stored answers: {item_id: {"value": ..., "answered_at": ...}}."""
+    path = site_data_path()
+    if not path.exists():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception:  # noqa: BLE001 - a corrupt file must not take the gates down with it
+        return {}
+    answers = data.get("answers")
+    return dict(answers) if isinstance(answers, dict) else {}
+
+
+def _in_range(item: dict[str, Any], number: float) -> bool:
+    lo, hi = (item.get("range") or [None, None])[:2]
+    if lo is not None and number < float(lo):
+        return False
+    if hi is not None and number > float(hi):
+        return False
+    return True
+
+
+def _effective_overrides() -> dict[str, dict[str, Any]]:
+    """Answers that actually replace a packaged value: in the catalogue, in range, consistent.
+
+    An id that is not in the catalogue, a value outside its declared range, or an inverted
+    window is ignored - the packaged default stands and the response says so. A hand-edited
+    file cannot put an unchecked number into a safety limit.
+    """
+    index = {i["id"]: i for i in site_request_items() if i.get("id")}
+    applied: dict[str, dict[str, Any]] = {}
+    for item_id, record in site_answers().items():
+        item = index.get(item_id)
+        if not item or item.get("kind") != "policy_override" or not item.get("sets"):
+            continue
+        value = record.get("value") if isinstance(record, dict) else record
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if not _in_range(item, number):
+            continue
+        applied[item_id] = {"sets": str(item["sets"]), "value": number}
+    lo = (applied.get("mud_weight_window_min_ppg") or {}).get("value")
+    hi = (applied.get("mud_weight_window_max_ppg") or {}).get("value")
+    if lo is not None and hi is not None and lo >= hi:
+        applied.pop("mud_weight_window_min_ppg", None)
+        applied.pop("mud_weight_window_max_ppg", None)
+    return applied
+
+
+def _apply_overrides(base: dict[str, Any], prefix: str) -> dict[str, Any]:
+    """Deep-copy `base` and set each declared path for overrides under `prefix`."""
+    merged = copy.deepcopy(base) if base else {}
+    for entry in _effective_overrides().values():
+        sets = entry["sets"]
+        if not sets.startswith(prefix):
+            continue
+        parts = [p for p in sets[len(prefix):].split("/") if p]
+        cursor: Any = merged
+        for part in parts[:-1]:
+            cursor = cursor.setdefault(part, {})
+            if not isinstance(cursor, dict):
+                cursor = None
+                break
+        if isinstance(cursor, dict) and parts:
+            cursor[parts[-1]] = entry["value"]
+    return merged
+
+
+def site_overrides_in_force() -> list[dict[str, Any]]:
+    """Overrides currently applied, for disclosure in every answer."""
+    return [
+        {"id": item_id, "sets": entry["sets"], "value": entry["value"]}
+        for item_id, entry in sorted(_effective_overrides().items())
+    ]
+
+
 def safety_limits() -> dict[str, Any]:
-    """Envelope limits from src/policies/safety-envelope.yaml."""
-    return (_load("src/policies/safety-envelope.yaml") or {}).get("limits", {})
+    """Envelope limits from src/policies/safety-envelope.yaml, with site-supplied values applied."""
+    base = (_load("src/policies/safety-envelope.yaml") or {}).get("limits", {}) or {}
+    return _apply_overrides(base, "limits/")
 
 
 def calibration() -> dict[str, Any]:
     """The published defaults standing in for company-policy values, and what to replace them with."""
-    return (_load("src/policies/safety-envelope.yaml") or {}).get("calibration", {}) or {}
+    base = (_load("src/policies/safety-envelope.yaml") or {}).get("calibration", {}) or {}
+    return _apply_overrides(base, "calibration/")
+
+
+def _cleared_defaults() -> set[str]:
+    """Defaults no longer standing in: every item claiming one has been answered."""
+    claims: dict[str, list[str]] = {}
+    for item in site_request_items():
+        key = item.get("clears_default")
+        if key:
+            claims.setdefault(str(key), []).append(item["id"])
+    answers = site_answers()
+    return {key for key, ids in claims.items() if ids and all(i in answers for i in ids)}
 
 
 def defaults_in_use() -> list[str]:
     """Keys whose current value is a default rather than a site answer."""
-    return sorted((calibration().get("defaults") or {}).keys())
+    keys = sorted((calibration().get("defaults") or {}).keys())
+    cleared = _cleared_defaults()
+    return [k for k in keys if k not in cleared]
 
 
 def calibration_note() -> str:
+    remaining = defaults_in_use()
+    if not remaining:
+        return ("No packaged default remains in force: every site value it stood in for was "
+                "supplied through site_intake.")
     return (
         "Values marked as defaults are industry averages, not site answers: "
-        + ", ".join(defaults_in_use())
+        + ", ".join(remaining)
         + ". Update them from your well-control policy before site use."
     )
 
 
+def _all_overrides_answered() -> bool:
+    items = [i for i in site_request_items() if i.get("kind") == "policy_override"]
+    answers = site_answers()
+    return bool(items) and all(i["id"] in answers for i in items)
+
+
 def envelope_site_validated() -> bool:
-    return bool((_load("src/policies/safety-envelope.yaml") or {}).get("site_validated", False))
+    """True when the policy file says so, or when every shippable limit came from the site.
+
+    Never inferred from anything weaker: a partially answered intake leaves the remaining
+    defaults named in `defaults_in_use` rather than quietly certifying the envelope.
+    """
+    if bool((_load("src/policies/safety-envelope.yaml") or {}).get("site_validated", False)):
+        return True
+    return _all_overrides_answered()
+
+
+def site_readiness() -> dict[str, Any]:
+    """What the pack still needs from the site, and what its answers already replace."""
+    items = site_request_items()
+    answers = site_answers()
+    missing_blocking = [i["id"] for i in items if i.get("priority") == "blocking" and i["id"] not in answers]
+    missing_other = [i["id"] for i in items if i.get("priority") != "blocking" and i["id"] not in answers]
+    return {
+        "items": items,
+        "per_call_inputs": per_call_inputs(),
+        "answered": {k: (v.get("value") if isinstance(v, dict) else v) for k, v in sorted(answers.items())},
+        "missing_blocking": missing_blocking,
+        "missing_other": missing_other,
+        "blocking_complete": not missing_blocking,
+        "ready_for_deepwater_hpht_use": not missing_blocking,
+        "site_validated": envelope_site_validated(),
+        "overrides_in_force": site_overrides_in_force(),
+        "defaults_in_use": defaults_in_use(),
+    }
+
+
+def submit_site_answers(answers: dict[str, Any], *, well: str | None = None) -> dict[str, Any]:
+    """Validate and store site answers. Raises ValueError on any invalid input, writing nothing.
+
+    Validation is all-or-nothing: an unknown id, an out-of-range number, a value off the choice
+    list, or an inverted mud-weight window refuses the whole submission. A partial write would
+    leave the operator believing the first half landed.
+    """
+    if not isinstance(answers, dict) or not answers:
+        raise ValueError("answers must be a non-empty object of {item_id: value}")
+    index = {i["id"]: i for i in site_request_items() if i.get("id")}
+    known = sorted(index)
+    accepted: dict[str, float | str] = {}
+    for item_id, raw in answers.items():
+        item = index.get(str(item_id))
+        if item is None:
+            raise ValueError(f"unknown request id {item_id!r}; known ids: {', '.join(known)}")
+        if item.get("kind") == "policy_override":
+            try:
+                number = float(raw)
+            except (TypeError, ValueError):
+                raise ValueError(f"{item_id} must be a number in {item.get('unit')}, got {raw!r}")
+            if not _in_range(item, number):
+                raise ValueError(f"{item_id}={number} is outside the accepted range {item.get('range')} {item.get('unit')}")
+            accepted[item_id] = number
+        else:
+            choice = str(raw)
+            options = [str(c) for c in (item.get("choices") or [])]
+            if options and choice not in options:
+                raise ValueError(f"{item_id} must be one of {options}, got {choice!r}")
+            accepted[item_id] = choice
+
+    # The window is a pair: check it against what is already stored, not just this submission.
+    stored = site_answers()
+    merged_values = {k: (v.get("value") if isinstance(v, dict) else v) for k, v in stored.items()}
+    merged_values.update(accepted)
+    lo = merged_values.get("mud_weight_window_min_ppg")
+    hi = merged_values.get("mud_weight_window_max_ppg")
+    if lo is not None and hi is not None and float(lo) >= float(hi):
+        raise ValueError(
+            f"mud_weight_window_min_ppg ({lo}) must be below mud_weight_window_max_ppg ({hi})"
+        )
+
+    merged = dict(stored)
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    for item_id, value in accepted.items():
+        merged[item_id] = {"value": value, "answered_at": now, "source": "operator-supplied"}
+    path = site_data_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    previous_well = None
+    if path.exists():
+        try:
+            previous_well = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("well")
+        except Exception:  # noqa: BLE001
+            previous_well = None
+    document: dict[str, Any] = {
+        "schema": "upstream-agents-plugin/site-data/v1",
+        "well": well or previous_well,
+        "answers": merged,
+    }
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return {
+        "accepted": sorted(accepted),
+        "site_data_path": str(path),
+        "survives_update": ".data" not in str(path.parent),
+        **site_readiness(),
+    }
 
 
 def well_control_thresholds() -> dict[str, Any]:

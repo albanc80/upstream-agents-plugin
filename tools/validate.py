@@ -241,6 +241,11 @@ def check_contracts(trace_text: str) -> None:
         if not isinstance(doc, dict):
             fail(f"{rel}: top level must be a mapping")
             continue
+        # The site request catalogue is a set of questions, not a policy: its numbers are
+        # validation bounds and examples, so they have no threshold trace and are checked by
+        # their own rule below.
+        if path.name == "site-data-request.yaml":
+            continue
         if doc.get("schema") != "upstream-agents-plugin/policy/v1":
             fail(f"{rel}: schema must be 'upstream-agents-plugin/policy/v1'")
         if not doc.get("id"):
@@ -261,6 +266,63 @@ def check_contracts(trace_text: str) -> None:
     print(f"  policy files checked: {len(policies)}")
 
 
+def _resolve(doc, slashed: str) -> bool:
+    """Walk a slash-separated path through nested mappings (dotted keys stay whole)."""
+    cursor = doc
+    for part in slashed.split("/"):
+        if not isinstance(cursor, dict) or part not in cursor:
+            return False
+        cursor = cursor[part]
+    return True
+
+
+def check_site_request() -> None:
+    """The request catalogue must name only real policy paths, or an answer would land nowhere."""
+    import yaml
+
+    path = ROOT / "src" / "policies" / "site-data-request.yaml"
+    if not path.exists():
+        fail("src/policies/site-data-request.yaml: missing — the pack cannot ask for site values")
+        return
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if doc.get("schema") != "upstream-agents-plugin/site-request/v1":
+        fail("site-data-request.yaml: schema must be 'upstream-agents-plugin/site-request/v1'")
+    envelope = yaml.safe_load(
+        (ROOT / "src" / "policies" / "safety-envelope.yaml").read_text(encoding="utf-8")
+    ) or {}
+    cal_defaults = ((envelope.get("calibration") or {}).get("defaults") or {})
+    seen: set[str] = set()
+    for group in doc.get("groups") or []:
+        for item in group.get("items") or []:
+            iid = item.get("id")
+            if not iid:
+                fail(f"site-data-request.yaml: item without id in group {group.get('id')!r}")
+                continue
+            if iid in seen:
+                fail(f"site-data-request.yaml: duplicate item id {iid!r}")
+            seen.add(iid)
+            if not item.get("question"):
+                fail(f"site-data-request.yaml: {iid} has no question text")
+            kind = item.get("kind")
+            if kind not in {"policy_override", "record"}:
+                fail(f"site-data-request.yaml: {iid} has unknown kind {kind!r}")
+            if kind == "policy_override":
+                sets = str(item.get("sets") or "")
+                if not (sets.startswith("limits/") or sets.startswith("calibration/")):
+                    fail(f"site-data-request.yaml: {iid} sets {sets!r} outside limits/ or calibration/")
+                elif not _resolve(envelope, sets):
+                    fail(f"site-data-request.yaml: {iid} sets {sets!r}, which does not exist in safety-envelope.yaml")
+                rng = item.get("range") or []
+                if len(rng) != 2 or float(rng[0]) >= float(rng[1]):
+                    fail(f"site-data-request.yaml: {iid} needs an ascending [lo, hi] range")
+                elif item.get("example") is not None and not (float(rng[0]) <= float(item["example"]) <= float(rng[1])):
+                    fail(f"site-data-request.yaml: {iid} example outside its own range")
+            clears = item.get("clears_default")
+            if clears and clears not in cal_defaults:
+                fail(f"site-data-request.yaml: {iid} clears {clears!r}, not a calibration default")
+    print(f"  site request items checked: {len(seen)}")
+
+
 def main() -> int:
     if not TRACE.exists():
         print("cannot run: docs/THRESHOLDS-TRACE.md is missing", file=sys.stderr)
@@ -271,6 +333,7 @@ def main() -> int:
     check_manifest()
     check_skills()
     check_contracts(trace_text)
+    check_site_request()
 
     for w in warnings:
         print(f"WARN  {w}")
