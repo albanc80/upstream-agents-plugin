@@ -14,6 +14,7 @@ sequence number). Same arithmetic, no hidden state to go stale between calls.
 from __future__ import annotations
 
 import copy
+import math
 import os
 import statistics
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from typing import Any
 
 import yaml
 
+from . import formulas
 from .channel_specs import CHANNEL_SPECS
 
 # Channel ids follow the reference implementation's Channel enum values. A few parameter names differ (a proposal
@@ -306,7 +308,7 @@ def submit_site_answers(answers: dict[str, Any], *, well: str | None = None) -> 
         item = index.get(str(item_id))
         if item is None:
             raise ValueError(f"unknown request id {item_id!r}; known ids: {', '.join(known)}")
-        if item.get("kind") == "policy_override":
+        if item.get("kind") in ("policy_override", "numeric"):
             try:
                 number = float(raw)
             except (TypeError, ValueError):
@@ -1137,4 +1139,311 @@ def well_control_assess(
             "background_gas_pct": background,
             "loss_advisory_bbl": loss_advisory_bbl, "loss_alert_bbl": loss_alert_bbl,
         },
+    }
+
+
+# --- ECD at downhole conditions -------------------------------------------------------------
+
+_PVT_SITE_IDS = {
+    "thermal_expansion_per_degf": "pvt_thermal_expansion_per_degf",
+    "compressibility_per_psi": "pvt_compressibility_per_psi",
+}
+
+
+def _stored_site_number(item_id: str) -> float | None:
+    """A numeric answer recorded through site_intake, or None if it was never supplied."""
+    record = site_answers().get(item_id)
+    value = record.get("value") if isinstance(record, dict) else record
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _pvt_fixed_point(
+    mud_weight_ppg: float,
+    temperature_degf: float,
+    tvd_ft: float,
+    apl_psi: float,
+    alpha: float,
+    kappa: float,
+    reference_temperature_degf: float,
+    reference_pressure_psi: float,
+) -> tuple[float, float]:
+    """Annular pressure at TVD, iterated because the hydrostatic depends on the density it solves for.
+
+    Starts from the surface weight (0.052 x MW x TVD + APL) and re-solves until the pressure
+    settles within 1 psi. Returns (pressure_psi, downhole_density_ppg).
+    """
+    pressure = formulas.PRESSURE_GRADIENT_CONSTANT * mud_weight_ppg * tvd_ft + apl_psi
+    rho = formulas.downhole_mud_weight_ppg(
+        mud_weight_ppg, temperature_degf, pressure, alpha, kappa,
+        reference_temperature_degf, reference_pressure_psi,
+    )
+    for _ in range(20):
+        pressure = formulas.PRESSURE_GRADIENT_CONSTANT * rho * tvd_ft + apl_psi
+        new_rho = formulas.downhole_mud_weight_ppg(
+            mud_weight_ppg, temperature_degf, pressure, alpha, kappa,
+            reference_temperature_degf, reference_pressure_psi,
+        )
+        if abs(new_rho - rho) < 0.0005:
+            rho = new_rho
+            break
+        rho = new_rho
+    return pressure, rho
+
+
+def ecd_assess(
+    mud_weight_ppg: float,
+    tvd_ft: float,
+    annular_pressure_loss_psi: float,
+    fracture_gradient_ppg: float | None = None,
+    downhole_density_ppg: float | None = None,
+    temperature_degf: float | None = None,
+    thermal_expansion_per_degf: float | None = None,
+    compressibility_per_psi: float | None = None,
+    annular_pressure_psi: float | None = None,
+    reference_temperature_degf: float = 60.0,
+    reference_pressure_psi: float = 0.0,
+) -> dict[str, Any]:
+    """ECD with the downhole-density question answered explicitly.
+
+    Three bases, in order of preference: a supplied downhole density; a first-order PVT correction
+    from the fluid's own thermal-expansion and compressibility terms (supplied here or recorded
+    through site_intake) plus the temperature at that depth; or, failing both, the surface mud
+    weight - in which case the answer says the margin is unverified and names exactly what is
+    missing. No coefficients are shipped: an average expansion inside a fracture-gradient margin
+    is a fabricated number.
+    """
+    if mud_weight_ppg <= 0:
+        raise ValueError(f"mud_weight_ppg must be positive ppg; got {mud_weight_ppg}")
+    if tvd_ft <= 0:
+        raise ValueError(f"tvd_ft must be positive ft; got {tvd_ft}")
+    if annular_pressure_loss_psi < 0:
+        raise ValueError(
+            f"annular_pressure_loss_psi must be non-negative psi; got {annular_pressure_loss_psi}"
+        )
+    if fracture_gradient_ppg is not None and fracture_gradient_ppg <= 0:
+        raise ValueError(f"fracture_gradient_ppg must be positive ppg; got {fracture_gradient_ppg}")
+    if downhole_density_ppg is not None and downhole_density_ppg <= 0:
+        raise ValueError(f"downhole_density_ppg must be positive ppg; got {downhole_density_ppg}")
+
+    fluids_thresholds = (_load("src/agents/fluids-control-agent.yaml") or {}).get("thresholds", {}) or {}
+    hydraulics_thresholds = (
+        (_load("src/agents/hydraulics-optimization-agent.yaml") or {}).get("thresholds", {}) or {}
+    )
+    min_margin = float(fluids_thresholds.get("ecd_fg_min_margin", 0.3))
+    warn_fraction = float(hydraulics_thresholds.get("ecd_warn_fraction_of_fg", 0.9))
+
+    source = "supplied"
+    expansion = thermal_expansion_per_degf
+    if expansion is None:
+        expansion = _stored_site_number(_PVT_SITE_IDS["thermal_expansion_per_degf"])
+        source = "site_intake" if expansion is not None else source
+    compressibility = compressibility_per_psi
+    if compressibility is None:
+        compressibility = _stored_site_number(_PVT_SITE_IDS["compressibility_per_psi"])
+        source = "site_intake" if compressibility is not None else source
+
+    pvt_present = [temperature_degf is not None, expansion is not None, compressibility is not None]
+    pvt_fields = ["temperature_degf", "thermal_expansion_per_degf", "compressibility_per_psi"]
+
+    pvt_block: dict[str, Any] | None = None
+    pressure_used: float | None = None
+    pressure_basis: str | None = None
+    if downhole_density_ppg is not None:
+        basis = "supplied_downhole_density"
+        static_density = float(downhole_density_ppg)
+    elif all(pvt_present):
+        basis = "pvt_corrected"
+        if annular_pressure_psi is not None:
+            pressure_used = float(annular_pressure_psi)
+            pressure_basis = "supplied"
+            static_density = formulas.downhole_mud_weight_ppg(
+                mud_weight_ppg, float(temperature_degf), pressure_used, float(expansion),
+                float(compressibility), reference_temperature_degf, reference_pressure_psi,
+            )
+        else:
+            pressure_used, static_density = _pvt_fixed_point(
+                mud_weight_ppg, float(temperature_degf), tvd_ft, annular_pressure_loss_psi,
+                float(expansion), float(compressibility),
+                reference_temperature_degf, reference_pressure_psi,
+            )
+            pressure_basis = "fixed_point_from_hydrostatic_plus_apl"
+        pvt_block = {
+            "temperature_degf": float(temperature_degf),
+            "reference_temperature_degf": reference_temperature_degf,
+            "reference_pressure_psi": reference_pressure_psi,
+            "thermal_expansion_per_degf": float(expansion),
+            "compressibility_per_psi": float(compressibility),
+            "pressure_used_psi": round(pressure_used, 1),
+            "pressure_basis": pressure_basis,
+            "terms_source": source,
+        }
+    else:
+        basis = "surface_reference"
+        static_density = float(mud_weight_ppg)
+
+    ecd = formulas.ecd_from_downhole_density_ppg(static_density, annular_pressure_loss_psi, tvd_ft)
+    verified = basis != "surface_reference"
+
+    out: dict[str, Any] = {
+        "ecd_ppg": round(ecd, 2),
+        "static_downhole_density_ppg": round(static_density, 3),
+        "annular_pressure_loss_psi": float(annular_pressure_loss_psi),
+        "tvd_ft": float(tvd_ft),
+        "mud_weight_ppg": float(mud_weight_ppg),
+        "density_basis": basis,
+        "density_basis_verified": verified,
+        "pvt": pvt_block,
+        "thresholds_used": {
+            "ecd_fg_min_margin_ppg": min_margin,
+            "ecd_warn_fraction_of_fg": warn_fraction,
+        },
+        "authority": "Advisory only. The Driller and Drilling Supervisor decide; this tool reports margins.",
+    }
+
+    if basis == "surface_reference":
+        still_missing = [name for name, present in zip(pvt_fields, pvt_present) if not present]
+        out["missing_inputs"] = {
+            "either": ["downhole_density_ppg"],
+            "or_all_of": still_missing,
+            "site_intake_ids": ["pvt_thermal_expansion_per_degf", "pvt_compressibility_per_psi"],
+            "per_call": ["temperature_degf"],
+        }
+        out["ask_user"] = (
+            "The ECD above is computed from the surface mud weight - it has no downhole "
+            "temperature or pressure correction, so the fracture-gradient margin is not verified. "
+            "Ask the operator for either the annular density at that depth (downhole_density_ppg), "
+            "or the fluid's thermal expansion (per degF) and compressibility (per psi) - which can "
+            "be recorded once with site_intake - plus the temperature at that depth."
+        )
+    else:
+        out["missing_inputs"] = {}
+
+    if fracture_gradient_ppg is not None:
+        margin = fracture_gradient_ppg - ecd
+        utilization = ecd / fracture_gradient_ppg
+        below_min = margin < min_margin
+        above_warn = utilization >= warn_fraction
+        warnings: list[str] = []
+        if below_min:
+            warnings.append(
+                f"ECD {ecd:.2f} ppg leaves {margin:.2f} ppg to the fracture gradient "
+                f"({fracture_gradient_ppg:.2f} ppg); minimum margin is {min_margin:.2f} ppg"
+            )
+        elif above_warn:
+            warnings.append(
+                f"ECD is {utilization * 100:.1f}% of the fracture gradient "
+                f"(warning at {warn_fraction * 100:.0f}%)"
+            )
+        if not verified:
+            warnings.append(
+                "margin is unverified: ECD uses surface density, not the annular density at that depth"
+            )
+        out.update({
+            "fracture_gradient_ppg": float(fracture_gradient_ppg),
+            "fg_margin_ppg": round(margin, 2),
+            "fg_utilization": round(utilization, 3),
+            "below_min_fg_margin": below_min,
+            "above_warn_fraction_of_fg": above_warn,
+            "warnings": warnings,
+            "margin_verified": verified,
+        })
+
+    return out
+
+
+# --- Data-quality floor from recorded samples ----------------------------------------------
+
+QUALITY_FLOOR_MIN_SAMPLES = 10
+
+
+def _percentile(sorted_values: list[float], pct: float) -> float:
+    """Linear interpolation between nearest ranks."""
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    k = (len(sorted_values) - 1) * pct / 100.0
+    lo, hi = math.floor(k), math.ceil(k)
+    if lo == hi:
+        return sorted_values[int(k)]
+    return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (k - lo)
+
+
+def quality_floor_assess(
+    scores: list[float], percentile: float = 5.0, current_floor: float | None = None
+) -> dict[str, Any]:
+    """Derive a data-quality floor from recorded sample scores. Reports; writes nothing.
+
+    The 0.95 floor shipped with the pack is unverified because no recorded distribution was
+    available. Feed this the scores that qse_score_sample produces over recorded channels and it
+    returns the distribution and a recommended floor at the chosen percentile. Recording it is a
+    separate, explicit step through site_intake.
+    """
+    if not scores:
+        raise ValueError("scores must be a non-empty list of quality scores in [0, 1]")
+    values: list[float] = []
+    for index, raw in enumerate(scores):
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"score at index {index} is not a number: {raw!r}")
+        if not (0.0 <= value <= 1.0):
+            raise ValueError(f"score at index {index} = {value} is outside [0, 1]")
+        values.append(value)
+    if len(values) < QUALITY_FLOOR_MIN_SAMPLES:
+        raise ValueError(
+            f"need at least {QUALITY_FLOOR_MIN_SAMPLES} recorded sample scores to estimate a floor; "
+            f"got {len(values)}"
+        )
+    if not (1.0 <= float(percentile) <= 50.0):
+        raise ValueError(f"percentile must lie in [1, 50]; got {percentile}")
+
+    probabilistic = safety_limits().get("probabilistic", {}) or {}
+    floor = (
+        float(current_floor)
+        if current_floor is not None
+        else float(probabilistic.get("min_data_quality_to_act", 0.95))
+    )
+    if not (0.0 < floor <= 1.0):
+        raise ValueError(f"current_floor must lie in (0, 1]; got {floor}")
+
+    ordered = sorted(values)
+    p_value = _percentile(ordered, float(percentile))
+    # A floor is a minimum: round down to two decimals, never up.
+    recommended = math.floor(p_value * 100 + 1e-9) / 100.0
+    below_current = sum(1 for v in values if v < floor)
+    below_recommended = sum(1 for v in values if v < recommended)
+
+    return {
+        "samples": len(values),
+        "percentile_used": float(percentile),
+        "percentile_value": round(p_value, 4),
+        "recommended_floor": recommended,
+        "current_floor": floor,
+        "share_below_current_floor": round(below_current / len(values), 3),
+        "share_below_recommended_floor": round(below_recommended / len(values), 3),
+        "distribution": {
+            "min": round(ordered[0], 4),
+            "p1": round(_percentile(ordered, 1.0), 4),
+            "p5": round(_percentile(ordered, 5.0), 4),
+            "p10": round(_percentile(ordered, 10.0), 4),
+            "median": round(_percentile(ordered, 50.0), 4),
+            "p90": round(_percentile(ordered, 90.0), 4),
+            "max": round(ordered[-1], 4),
+            "mean": round(statistics.mean(values), 4),
+        },
+        "method": (
+            f"floor = the {float(percentile):g}th percentile of the supplied scores, rounded down "
+            "to two decimals"
+        ),
+        "note": (
+            "Derived only from the scores supplied to this call. It is not a site value until it "
+            "is recorded with site_intake, and it is only as representative as the recording it "
+            "came from."
+        ),
+        "how_to_record": (
+            f"site_intake(answers={{'min_data_quality_to_act': {recommended}}})"
+        ),
+        "written": False,
     }

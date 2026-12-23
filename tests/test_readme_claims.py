@@ -84,8 +84,8 @@ def test_the_counts_quoted_are_real() -> None:
         name for name, obj in vars(fm).items()
         if inspect.isfunction(obj) and not name.startswith("_") and obj.__module__ == fm.__name__
     ]
-    assert len(computable) == 31, f"{len(computable)} formulas, README says 31"
-    assert "31 formulas" in _readme()
+    assert len(computable) == 33, f"{len(computable)} formulas, README says 33"
+    assert "33 formulas" in _readme()
 
     contracts = list((ROOT / "src/agents").glob("*.yaml"))
     assert len(contracts) == 17

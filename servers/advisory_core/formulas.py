@@ -74,6 +74,72 @@ def equivalent_circulating_density_ppg(
     return annular_pressure_loss_psi / (tvd_ft * PRESSURE_GRADIENT_CONSTANT) + mud_weight_ppg
 
 
+def downhole_mud_weight_ppg(
+    reference_mud_weight_ppg: float,
+    temperature_degf: float,
+    pressure_psi: float,
+    thermal_expansion_per_degf: float,
+    compressibility_per_psi: float,
+    reference_temperature_degf: float = 60.0,
+    reference_pressure_psi: float = 0.0,
+) -> float:
+    """Downhole fluid density: rho = rho_ref (1 - a dT) (1 + k dP).
+
+    A first-order (linearised) fluid model. The coefficients are the fluid's own and are supplied
+    by the operator: no industry average is shipped, because an average expansion coefficient
+    inside a fracture-gradient margin is a fabricated number. Refuses non-physical inputs and a
+    result outside the density range a drilling fluid can have.
+    """
+    if reference_mud_weight_ppg <= 0:
+        raise ValueError(
+            f"reference mud weight must be positive ppg; got {reference_mud_weight_ppg}"
+        )
+    if thermal_expansion_per_degf < 0 or compressibility_per_psi < 0:
+        raise ValueError(
+            "thermal expansion and compressibility coefficients must be non-negative; "
+            f"got expansion={thermal_expansion_per_degf}, compressibility={compressibility_per_psi}"
+        )
+    if not (-60.0 <= temperature_degf <= 700.0):
+        raise ValueError(f"temperature must lie in [-60, 700] degF; got {temperature_degf}")
+    if pressure_psi < 0:
+        raise ValueError(f"pressure must be non-negative psi; got {pressure_psi}")
+
+    rho = (
+        reference_mud_weight_ppg
+        * (1.0 - thermal_expansion_per_degf * (temperature_degf - reference_temperature_degf))
+        * (1.0 + compressibility_per_psi * (pressure_psi - reference_pressure_psi))
+    )
+    if not (4.0 <= rho <= 25.0):
+        raise ValueError(
+            f"downhole density {rho:.2f} ppg is outside the physical range [4.0, 25.0] ppg - "
+            "check the reference density and the coefficients"
+        )
+    return rho
+
+
+def ecd_from_downhole_density_ppg(
+    downhole_density_ppg: float, annular_pressure_loss_psi: float, tvd_ft: float
+) -> float:
+    """ECD = downhole density + APL / (TVD x 0.052).
+
+    The static density is already the fluid at downhole temperature and pressure, so the
+    circulating equivalent adds only the annular pressure loss to it.
+    """
+    if tvd_ft <= 0:
+        raise ValueError(
+            f"equivalent circulating density needs a positive TVD; got tvd_ft={tvd_ft}"
+        )
+    if downhole_density_ppg <= 0:
+        raise ValueError(
+            f"downhole density must be positive ppg; got {downhole_density_ppg}"
+        )
+    if annular_pressure_loss_psi < 0:
+        raise ValueError(
+            f"annular pressure loss must be non-negative psi; got {annular_pressure_loss_psi}"
+        )
+    return downhole_density_ppg + annular_pressure_loss_psi / (tvd_ft * PRESSURE_GRADIENT_CONSTANT)
+
+
 # --- Well control ----------------------------------------------------------
 
 

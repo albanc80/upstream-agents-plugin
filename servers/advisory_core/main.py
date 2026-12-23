@@ -54,6 +54,8 @@ UNITS = {
     "mud_weight_from_pressure_ppg": "ppg",
     "buoyancy_factor": "fraction",
     "equivalent_circulating_density_ppg": "ppg",
+    "downhole_mud_weight_ppg": "ppg",
+    "ecd_from_downhole_density_ppg": "ppg",
     "maasp_psi": "psi",
     "kill_mud_weight_ppg": "ppg",
     "formation_pressure_psi": "psi",
@@ -187,6 +189,7 @@ def list_capabilities() -> dict[str, Any]:
             "qse_score_sample", "check_safety_envelope", "route_autonomy",
             "negotiate", "well_control_assess", "audit_append", "audit_trace",
             "list_calibration", "site_data_request", "site_intake",
+            "ecd_assess", "quality_floor_assess",
         ],
         "formulas_available": len(FORMULAS),
         "envelope_site_validated": model.envelope_site_validated(),
@@ -213,6 +216,69 @@ def list_calibration() -> dict[str, Any]:
         "note": model.calibration_note(),
         "site_validated": model.envelope_site_validated(),
     }
+
+
+@mcp.tool()
+def ecd_assess(
+    mud_weight_ppg: float,
+    tvd_ft: float,
+    annular_pressure_loss_psi: float,
+    fracture_gradient_ppg: float | None = None,
+    downhole_density_ppg: float | None = None,
+    temperature_degf: float | None = None,
+    thermal_expansion_per_degf: float | None = None,
+    compressibility_per_psi: float | None = None,
+    annular_pressure_psi: float | None = None,
+    reference_temperature_degf: float = 60.0,
+    reference_pressure_psi: float = 0.0,
+) -> dict[str, Any]:
+    """ECD at downhole conditions, and the margin to the fracture gradient.
+
+    Three density bases, best first: a supplied downhole density; a first-order PVT correction
+    from the fluid's own thermal expansion and compressibility (pass them, or record them once
+    with site_intake) plus temperature at that depth; or the surface mud weight - which returns
+    density_basis_verified: false, margin_verified: false and a missing_inputs block naming
+    exactly what to ask the operator for. No coefficients are shipped: an average expansion
+    inside a fracture-gradient margin is a fabricated number.
+
+    Reports the margin against the packaged thresholds (0.3 ppg minimum margin, warning at 90%
+    of the fracture gradient). It never actuates and never decides.
+    """
+    try:
+        return _calibrated(model.ecd_assess(
+            mud_weight_ppg=mud_weight_ppg,
+            tvd_ft=tvd_ft,
+            annular_pressure_loss_psi=annular_pressure_loss_psi,
+            fracture_gradient_ppg=fracture_gradient_ppg,
+            downhole_density_ppg=downhole_density_ppg,
+            temperature_degf=temperature_degf,
+            thermal_expansion_per_degf=thermal_expansion_per_degf,
+            compressibility_per_psi=compressibility_per_psi,
+            annular_pressure_psi=annular_pressure_psi,
+            reference_temperature_degf=reference_temperature_degf,
+            reference_pressure_psi=reference_pressure_psi,
+        ))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+def quality_floor_assess(
+    scores: list[float], percentile: float = 5.0, current_floor: float | None = None
+) -> dict[str, Any]:
+    """Derive the data-quality floor from recorded sample scores. Reports; writes nothing.
+
+    Feed it the scores qse_score_sample produced over recorded channels (at least 10). Returns
+    the distribution, a recommended floor at the chosen percentile (designed to be a minimum, so
+    rounded down), and what share of the recording the current floor would reject. Recording it
+    is a separate, explicit step: site_intake(answers={'min_data_quality_to_act': <value>}).
+    """
+    try:
+        return _calibrated(model.quality_floor_assess(
+            scores=scores, percentile=percentile, current_floor=current_floor
+        ))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool()
@@ -527,7 +593,7 @@ def selftest() -> int:
     skills = sorted((root / "skills").glob("*/SKILL.md"))
     checks.append(("skills", len(skills) == 11, f"{len(skills)} found"))
 
-    checks.append(("formulas", len(FORMULAS) == 31, f"{len(FORMULAS)} available"))
+    checks.append(("formulas", len(FORMULAS) == 33, f"{len(FORMULAS)} available"))
     items = model.site_request_items()
     blocking = [i for i in items if i.get("priority") == "blocking"]
     checks.append(("site request catalogue", len(items) >= 12 and bool(blocking),
@@ -563,6 +629,8 @@ _CLI_TOOLS: dict[str, Any] = {
     "audit_trace": audit_trace,
     "site_data_request": site_data_request,
     "site_intake": site_intake,
+    "ecd_assess": ecd_assess,
+    "quality_floor_assess": quality_floor_assess,
 }
 
 

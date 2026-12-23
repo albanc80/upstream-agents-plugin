@@ -33,7 +33,7 @@ uv run --script servers/advisory_core/main.py --selftest
 ```
 
 Expect six `[OK]` lines and `selftest OK`. It checks the install as well as warming it — 17
-contracts, 11 skills, 31 formulas, the site request catalogue and the policy YAML — and exits non-zero if any is missing. If a
+contracts, 11 skills, 33 formulas, the site request catalogue and the policy YAML — and exits non-zero if any is missing. If a
 client still times out on its very first launch, raise its startup allowance (Codex:
 `startup_timeout_sec` in `config.toml`).
 
@@ -158,7 +158,7 @@ uv run --with pytest --with pyyaml -- python -m pytest tests -q
 ```
 
 Expected: `PASS 0 failures` and 30 passing tests. Then, in the client, ask what the pack can do
-— `list_capabilities` should report 31 formulas and `envelope_site_validated: false`.
+— `list_capabilities` should report 33 formulas and `envelope_site_validated: false`.
 
 That `false` is important: the limits shipped are baseline engineering defaults, not any well's
 approved drilling programme.

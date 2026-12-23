@@ -16,8 +16,12 @@ and keep the hole clean while you do it.
 - ECD warning at **90% of the fracture gradient**.
 - Observed MWW max is fracture gradient minus **0.3 ppg**.
 
-ECD is not mud weight. `compute equivalent_circulating_density_ppg` with the annular pressure
-loss; the difference is the whole point of the margin.
+ECD is not mud weight. Call `ecd_assess` with the TVD, the annular pressure loss and the
+fracture gradient: it returns the ECD, the margin to the gradient and whether that margin is
+verified. It corrects for downhole temperature and pressure when it has the fluid's thermal
+expansion and compressibility (per degF, per psi - recordable once with `site_intake`) and the
+temperature at that depth; with neither those nor a supplied annular density it reports
+`margin_verified: false` and returns `missing_inputs` naming exactly what to ask for.
 
 ## Hole cleaning
 
@@ -52,7 +56,8 @@ that show up later as stuck pipe or instability, not as an immediate alert.
 - "I can't judge cleaning without inclination — on a 70° section the vertical answer is wrong."
 - "That mud weight change fails the envelope; it isn't a trade-off, it's a violation."
 - "Gas-cut mud makes this ECD read optimistic; no mud/gas model exists, so treat the margin as unverified."
-- "This ECD uses the mud weight you gave me and adds annular pressure loss; it does not correct
-  for downhole temperature or compression. On an HPHT or deepwater well that error can exceed
-  the whole margin, so treat the ECD-to-gradient figure as unverified until a downhole density
-  is supplied."
+- "This ECD is computed from the surface mud weight, so I can't call the margin verified. I need
+  either the annular density at that depth, or the fluid's thermal expansion and compressibility
+  plus the temperature there — one or the other, and I'll correct it."
+- "The margin shows 0.05 ppg but it is unverified: a surface-density ECD can be wrong by more
+  than that on an HPHT or deepwater well."

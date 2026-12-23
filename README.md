@@ -20,11 +20,11 @@ It never touches the rig.
 | Influx, gain, losses, SIDPP, MAASP, kill sheet | Alert level and fused probability, kick/loss class, MAASP, kill MW, ICP, FCP | `well-control-guard` |
 | Drag, torque, overpull, a string that will not move | 0–100 risk score, mechanism, intervention, movement veto | `stuck-pipe-prevention` |
 | ROP, MSE, founder point, vibration | MSE, founder-point call, envelope-checked WOB/RPM change | `drilling-optimization` |
-| ECD, hole cleaning, mud weight, surge and swab | ECD against the window, transport ratio, margins | `hydraulics-and-fluids` |
+| ECD, hole cleaning, mud weight, surge and swab | ECD at downhole conditions (supplied density or PVT-corrected, missing inputs named), margin to fracture gradient, transport ratio | `hydraulics-and-fluids` |
 | Surveys, DLS, toolface, collision, landing | DLS and min-curvature position, separation factor, target position | `directional-and-geosteering` |
 | Casing design, cement job, bond log, wireline | Design factors, placement vs isolation, bond index | `well-construction` |
 | Perforation, stages, lift, decline, integrity | Stage and cluster checks, screenout, loading, decline, SCP | `completions-and-production` |
-| Channels, units, mnemonics, timestamps | Six-check quality score and the specific defect | `data-quality-and-standards` |
+| Channels, units, mnemonics, timestamps | Six-check quality score, the specific defect, and a floor derived from recorded scores | `data-quality-and-standards` |
 | Who may act, conflicting advice, audit trail | Tier precedence, veto outcome, routing, chained record | `agentic-coordination` |
 | What the pack still needs from you before it can check a deepwater/HPHT well | The open questions, blocking first, and what each answer replaces | `site-readiness` |
 | Anything spanning several domains | One specialist, chosen after the quality gate | `upstream-ops` |
@@ -76,8 +76,8 @@ alternative was generated, whether a human must confirm, and a hash-chained reco
 
 ### What it computes
 
-31 formulas behind one tool, so no client does the arithmetic itself: pressure gradient,
-hydrostatic pressure, mud weight from pressure, buoyancy, ECD, MAASP, mud weight window, kick
+33 formulas behind one tool, so no client does the arithmetic itself: pressure gradient,
+hydrostatic pressure, mud weight from pressure, buoyancy, ECD, downhole density from PVT, MAASP, mud weight window, kick
 tolerance, kill mud weight, formation pressure, ICP, FCP · pipe and annular capacity, annular
 velocity, cuttings transport · Teale MSE · dogleg angle and severity, minimum curvature · Vshale,
 density porosity, Archie saturation · casing wall thickness, Barlow burst, API collapse, body yield
@@ -121,8 +121,8 @@ mcp.json             declares the advisory-core stdio server
 skills/              11 Agent Skills (SKILL.md + references)
 src/agents/          17 agent contracts: tier, veto, thresholds, citations
 src/policies/        safety envelope, veto matrix, never-do list, site defaults
-servers/advisory_core deterministic advisory spine — 14 MCP tools, 31 formulas
-tests/               112 tests: parity, behaviour, audit regressions, site intake, claim guard
+servers/advisory_core deterministic advisory spine — 16 MCP tools, 33 formulas
+tests/               129 tests: parity, behaviour, audit regressions, site intake, claim guard
 examples/            gas-influx walkthrough — 18 asserted values, runs in CI
 docs/                INSTALL, BOUNDARIES, THRESHOLDS-TRACE, REVIEW-BRIEF
 tools/validate.py    manifest + contract + skill + provenance gate
@@ -139,7 +139,7 @@ SECURITY.md          what to report, and how
 `audit_trace`.
 
 They read their thresholds from the packaged contracts, so a tool and the skill that cites it
-cannot disagree. `compute` covers 31 formulas transcribed verbatim from the engine, including MAASP,
+cannot disagree. `compute` covers 33 formulas transcribed verbatim from the engine, including MAASP,
 kill-mud weight, ICP/FCP, ECD, MSE, dogleg and minimum curvature, casing burst/collapse/tension,
 CBL bond index and Arps decline.
 

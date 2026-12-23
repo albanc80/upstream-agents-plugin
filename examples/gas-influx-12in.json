@@ -178,7 +178,7 @@
       "expect": {
         "envelope_site_validated": false,
         "limits_are_baseline_defaults_not_site_limits": true,
-        "formulas_available": 31
+        "formulas_available": 33
       },
       "expect_contains": { "boundary": "Advisory only" }
     }

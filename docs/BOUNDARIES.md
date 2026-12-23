@@ -5,7 +5,7 @@ What this package refuses to do, and why. These are non-goals, not configuration
 ## No actuation
 
 No tool writes a setpoint, commands a BOP or choke, or executes an approved recommendation. The
-advisory server has fourteen tools and none of them has that capability. `route_autonomy` can
+advisory server has sixteen tools and none of them has that capability. `route_autonomy` can
 return `auto_execute` because the engine would, and it then says plainly that this pack never executes.
 
 ## No safety verdict from prose
@@ -44,19 +44,24 @@ the claim is checkable.
 ## Known model gaps
 
 - No mud/gas model, so gas-cut mud makes ECD and MAASP read optimistic.
-- **ECD is computed from the mud weight supplied, with no downhole density correction.**
-  `equivalent_circulating_density_ppg` is `APL / (TVD x 0.052) + MW`: it adds the annular
-  pressure loss to whatever mud weight the caller passes and models no thermal expansion or
-  compression of the fluid. A surface mud weight is not the density in the annulus - heating
-  thins the fluid and compression squeezes it - so in a deepwater or HPHT well the reported
-  ECD and its margin to the fracture gradient carry an error the formula cannot see, and the
-  error is largest exactly where the window is tightest.
-  Accepted because plugging in an industry-average expansion coefficient would put a
-  fabricated number inside a safety margin, which is the one place this pack refuses to guess.
-  Closing it needs the fluid's own thermal-expansion and compressibility behaviour plus a
-  temperature and pressure profile, supplied by the operator; until then the hydraulics skill
-  is written to say the ECD margin is unverified on an HPHT or deepwater well, and the
-  signature is pinned by `test_ecd_takes_no_downhole_density_input`.
+- **The 0.95 data-quality floor is still an unverified default until a recording is analysed.**
+  `quality_floor_assess` derives a floor from recorded sample scores (percentile, rounded
+  down) and `site_intake` records it so the gate and the envelope use it. Until someone
+  runs it over a real recording, the default stands and every answer names it.
+- **ECD is corrected downhole only when the fluid's own terms are supplied.** `ecd_assess` takes
+  three bases, best first: a supplied annular density; a first-order PVT correction
+  (`downhole_mud_weight_ppg`: `rho_ref (1 - a dT)(1 + k dP)`) from the fluid's thermal expansion
+  and compressibility plus the temperature at that depth; or the surface mud weight. No
+  coefficients ship - an industry average inside a fracture-gradient margin would be a fabricated
+  number - so without terms the tool returns `density_basis: surface_reference`,
+  `margin_verified: false` and a `missing_inputs` block naming exactly what to ask the operator
+  for. The coefficients are requested in the site request catalogue
+  (`pvt_thermal_expansion_per_degf`, `pvt_compressibility_per_psi`), recorded once through
+  `site_intake`, and disclosed as `terms_source: site_intake` when used. The PVT form is
+  first-order; the pressure at depth is iterated from hydrostatic plus APL when it is not
+  supplied, and the answer says which basis it used. `equivalent_circulating_density_ppg` itself
+  is unchanged and still surface-only, so a caller cannot believe a surface density was corrected
+  unless they went through `ecd_assess`.
 - The stuck-pipe mechanism classifier is heuristic, not a trained model; its weights are
   engineering defaults.
 - The PWD kick residual reaches well control one cycle late (agents run concurrently).

@@ -22,7 +22,7 @@ def test_request_lists_blocking_questions_first_and_names_what_each_replaces() -
     ready = model.site_readiness()
     assert ready["missing_blocking"] == BLOCKING
     assert ready["blocking_complete"] is False
-    assert len(ready["items"]) == 12
+    assert len(ready["items"]) == 15
     first = ready["items"][0]
     assert first["priority"] == "blocking"
     assert first["question"] and first["unit"] and first["range"]
@@ -84,7 +84,7 @@ def test_every_policy_override_answered_validates_the_envelope() -> None:
                for i in model.site_request_items()}
     model.submit_site_answers(answers)
     assert model.envelope_site_validated() is True
-    assert "min_data_quality_to_act" in model.defaults_in_use()  # no intake item exists for it
+    assert model.defaults_in_use() == []  # every calibration key now has a request item
 
 
 def test_a_second_submission_merges_and_checks_the_pair_against_what_is_stored() -> None:

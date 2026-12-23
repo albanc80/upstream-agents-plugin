@@ -682,13 +682,15 @@ def test_authored_values_are_declared_as_authored() -> None:
     assert "losses.advisory_bbl" in declared and "losses.alert_bbl" in declared
     assert "losses.flow_equivalent_gpm_per_bbl" in declared
 
-def test_ecd_takes_no_downhole_density_input() -> None:
-    """Pins the documented gap (BOUNDARIES.md): ECD is surface MW plus APL only.
+def test_surface_ecd_formula_is_unchanged_and_the_correction_lives_beside_it() -> None:
+    """The original formula stays surface-only; downhole correction is an explicit, separate path.
 
-    If a downhole density correction is added, this fails and the documentation must change
-    with it - the gap is either documented or closed, never forgotten.
+    equivalent_circulating_density_ppg still takes the mud weight it is handed. The correction is
+    downhole_mud_weight_ppg + ecd_from_downhole_density_ppg, reached through ecd_assess - so a
+    caller can never believe a surface density was corrected unless they asked for it.
     """
     import inspect
     params = list(inspect.signature(pm.equivalent_circulating_density_ppg).parameters)
     assert params == ["mud_weight_ppg", "annular_pressure_loss_psi", "tvd_ft"]
     assert pm.equivalent_circulating_density_ppg(12.0, 300.0, 10000.0) == 12.0 + 300.0 / (10000.0 * 0.052)
+    assert hasattr(pm, "downhole_mud_weight_ppg") and hasattr(pm, "ecd_from_downhole_density_ppg")

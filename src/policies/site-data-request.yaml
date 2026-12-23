@@ -154,6 +154,52 @@ groups:
         source: well-control policy
         replaces: the 0.5 industry-average default
 
+  - id: fluid
+    priority: limits
+    title: Fluid PVT terms (only if you want the pack to correct ECD downhole)
+    why: >
+      ecd_assess can correct surface density for downhole temperature and compression with a
+      first-order fluid model. That needs the fluid's own thermal-expansion and compressibility
+      coefficients - no industry average is shipped, because an average inside a fracture-gradient
+      margin is a fabricated number. If you would rather supply a downhole density per section,
+      these two are not needed.
+    items:
+      - id: pvt_thermal_expansion_per_degf
+        question: What is the mud's thermal expansion coefficient, per degF (fractional volume change per degree at reference conditions)?
+        unit: 1/degF
+        kind: numeric
+        range: [0.00001, 0.0015]
+        example: 0.0003
+        source: mud vendor PVT data / fluid report
+        replaces: nothing - it lets ecd_assess correct for downhole temperature
+      - id: pvt_compressibility_per_psi
+        question: What is the mud's compressibility, per psi (fractional volume change per psi)?
+        unit: 1/psi
+        kind: numeric
+        range: [0.0000001, 0.00003]
+        example: 0.000003
+        source: mud vendor PVT data / fluid report
+        replaces: nothing - it lets ecd_assess correct for downhole pressure
+
+  - id: quality
+    priority: limits
+    title: Data-quality action floor
+    why: >
+      The 0.95 floor is an unverified default: no recorded distribution was available when it was
+      set. quality_floor_assess derives a floor from recorded sample scores; record the result here
+      so qse_score_sample and the envelope use your number.
+    items:
+      - id: min_data_quality_to_act
+        question: Above what data-quality score (0-1) should a sample be acted on?
+        unit: score
+        kind: policy_override
+        sets: limits/probabilistic/min_data_quality_to_act
+        clears_default: min_data_quality_to_act
+        range: [0.5, 0.99]
+        example: 0.95
+        source: derived by quality_floor_assess from recorded sample scores, or your data policy
+        replaces: the unverified 0.95 default
+
 # Inputs the pack needs on each call but cannot store as one number: they change with the
 # section or the well. site_data_request returns this list so the assistant can say what to
 # attach; they are not stored and never override a policy value.
@@ -174,10 +220,10 @@ per_call_inputs:
     question: What is the pipe or collar outside diameter in the open hole, in inches?
     used_by: well_control_assess (influx height)
     note: Same call as hole diameter.
-  - id: pvt_temperature_pressure
-    question: If downhole_density_basis is pvt_correction, what are bottomhole and mudline temperature, the fluid's thermal expansion and compressibility, and its reference density?
-    used_by: downhole density correction (not implemented - recorded as a gap)
-    note: Recorded as a gap in docs/BOUNDARIES.md; supplying this would make it implementable.
+  - id: temperature_degf
+    question: If downhole_density_basis is pvt_correction, what is the annulus temperature at the depth you are checking, in degF?
+    used_by: ecd_assess (PVT correction needs temperature at that depth alongside the coefficients)
+    note: The expansion and compressibility coefficients are the fluid items in the fluid group; this one changes with the section.
   - id: recorded_channel_data
     question: Can you provide a few hours of recorded channels - ECD/PWD, flow, pit, gas, torque, SPP - with sample rates and units?
     used_by: qse_score_sample (min_data_quality_to_act, currently unverified at 0.95)

@@ -13,6 +13,12 @@ because it looks authoritative.
 A sample is actionable only above a quality score of **0.95**. Below that, the correct
 output is a description of the defect, not an interpretation of the value.
 
+That 0.95 is an unverified default: no recorded distribution was available when it was set.
+`quality_floor_assess` takes the scores `qse_score_sample` produced over recorded channels (10
+or more) and returns the distribution and a recommended floor at a chosen percentile, rounded
+down. It writes nothing; record the result with `site_intake` so this gate and the envelope use
+it, then say the floor is now a site value.
+
 Six checks produce that score:
 
 | Check | Fails when | Flag |
@@ -39,6 +45,7 @@ Six checks produce that score:
 ## Refusal sentences
 
 - "Quality is 0.62, below the 0.95 floor. I can describe the defect, not interpret the value."
+- "The 0.95 floor is still unverified — it was never derived from a recorded distribution."
 - "These two series are not the same quantity — one is a fraction, one is a percentage."
 - "This channel stopped updating 4 minutes ago; anything derived from it is stale."
 - "I can't map this mnemonic with confidence. Confirm the vendor curve before I use it."

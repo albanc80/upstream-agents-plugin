@@ -110,17 +110,16 @@ Currently global rules of thumb, which is wrong for at least half of them:
 
 ### 2.5 ECD reference density
 
-`equivalent_circulating_density_ppg` is `APL / (TVD x 0.052) + MW` with MW as supplied - no
-thermal expansion or compression of the mud, so on a deepwater or HPHT well the ECD and its
-margin to the fracture gradient carry an error the formula cannot see.
+`ecd_assess` now takes a downhole-density basis explicitly: a supplied annular density; a
+first-order PVT correction (`downhole_mud_weight_ppg`: density x (1 - a dT) x (1 + k dP)) using
+the fluid's thermal-expansion and compressibility coefficients plus the temperature at the depth
+checked; or the surface mud weight, in which case `margin_verified` is false and `missing_inputs`
+names what to ask for. No coefficients ship: an average expansion inside a margin is the one
+number this pack will not guess.
 
 | Question | Where it stands |
 |---|---|
-| Should ECD use a downhole density rather than the surface mud weight? | **Open.** Needs the
-fluid's thermal-expansion and compressibility behaviour and a temperature-pressure profile per
-well; an average coefficient inside a safety margin is the one thing this pack will not guess.
-If you tell me the model and the inputs you trust, it becomes a delivered parameter, not a
-default. |
+| Does a first-order (linearised) PVT form match the fluid model you use, and which coefficients should be recorded for this field? | **Open** - send thermal expansion (1/degF) and compressibility (1/psi) for the interval and the temperature at the shoe; they can be recorded once with site_intake and are then used, disclosed as `terms_source: site_intake`. If your vendor uses a non-linear or tabulated PVT model, say so and we match its inputs rather than approximate it. |
 
 ## 3 - What was checked and holds
 

@@ -304,8 +304,14 @@ def check_site_request() -> None:
             if not item.get("question"):
                 fail(f"site-data-request.yaml: {iid} has no question text")
             kind = item.get("kind")
-            if kind not in {"policy_override", "record"}:
+            if kind not in {"policy_override", "record", "numeric"}:
                 fail(f"site-data-request.yaml: {iid} has unknown kind {kind!r}")
+            if kind == "numeric":
+                rng = item.get("range") or []
+                if len(rng) != 2 or float(rng[0]) >= float(rng[1]):
+                    fail(f"site-data-request.yaml: {iid} needs an ascending [lo, hi] range")
+                elif item.get("example") is not None and not (float(rng[0]) <= float(item["example"]) <= float(rng[1])):
+                    fail(f"site-data-request.yaml: {iid} example outside its own range")
             if kind == "policy_override":
                 sets = str(item.get("sets") or "")
                 if not (sets.startswith("limits/") or sets.startswith("calibration/")):
