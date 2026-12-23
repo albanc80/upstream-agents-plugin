@@ -65,9 +65,18 @@ def test_capacities_and_annular_velocity() -> None:
 
 
 def test_teale_mse() -> None:
-    area = math.pi / 4.0 * 8.5**2
-    expected = 25.0 * 1000.0 / area + 480.0 * 120.0 * 8000.0 / (area * 60.0)
-    assert pm.teale_mse_psi(25.0, 120.0, 8000.0, 8.5, 60.0) == pytest.approx(expected)
+    # Hand-calculated, so the test does not repeat the code. Corrects the reference
+    # implementation, which pairs 480 with bit area; 480 belongs with diameter squared.
+    assert pm.teale_mse_psi(25.0, 120.0, 8000.0, 8.5, 60.0) == pytest.approx(106_738.1, abs=0.1)
+
+
+def test_teale_mse_is_work_per_volume_drilled() -> None:
+    area_in2 = math.pi / 4.0 * 12.25**2
+    work_in_lbf_per_hr = 35_000.0 * 100.0 * 12.0 + 2.0 * math.pi * 150.0 * 60.0 * 12_000.0 * 12.0
+    volume_in3_per_hr = area_in2 * 100.0 * 12.0
+    assert pm.teale_mse_psi(35.0, 150.0, 12_000.0, 12.25, 100.0) == pytest.approx(
+        work_in_lbf_per_hr / volume_in3_per_hr
+    )
 
 
 def test_dogleg_and_min_curvature() -> None:

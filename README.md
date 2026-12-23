@@ -122,7 +122,7 @@ skills/              11 Agent Skills (SKILL.md + references)
 src/agents/          17 agent contracts: tier, veto, thresholds, citations
 src/policies/        safety envelope, veto matrix, never-do list, site defaults
 servers/advisory_core deterministic advisory spine — 16 MCP tools, 33 formulas
-tests/               129 tests: parity, behaviour, audit regressions, site intake, claim guard
+tests/               130 tests: parity, behaviour, audit regressions, site intake, claim guard
 examples/            gas-influx walkthrough — 18 asserted values, runs in CI
 docs/                INSTALL, BOUNDARIES, THRESHOLDS-TRACE, REVIEW-BRIEF
 tools/validate.py    manifest + contract + skill + provenance gate
@@ -139,9 +139,11 @@ SECURITY.md          what to report, and how
 `audit_trace`.
 
 They read their thresholds from the packaged contracts, so a tool and the skill that cites it
-cannot disagree. `compute` covers 33 formulas transcribed verbatim from the engine, including MAASP,
+cannot disagree. `compute` covers 33 formulas transcribed from the engine — including MAASP,
 kill-mud weight, ICP/FCP, ECD, MSE, dogleg and minimum curvature, casing burst/collapse/tension,
-CBL bond index and Arps decline.
+CBL bond index and Arps decline. One is a deliberate exception: `teale_mse_psi` was corrected in
+1.3.1, where the reference pairs the 480 constant with bit area instead of diameter squared and
+so reported MSE about 27 % too high.
 
 ## Harness support
 

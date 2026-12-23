@@ -1,12 +1,18 @@
 """Physics / petroleum-engineering formulas.
 
-Transcribed verbatim from the reference implementation ``safety/physics_models.py`` so the plugin and
-the platform return identical numbers for identical inputs. Oilfield units throughout: mud
-weight ppg, depth ft (TVD), pressure psi, unless a name says otherwise.
+Transcribed from the reference implementation ``safety/physics_models.py`` so the plugin and
+the platform return identical numbers for identical inputs, with ONE deliberate exception:
 
-Do not "improve" a formula here. If the reference implementation changes, re-transcribe and re-run
-``tests/test_parity_with_roc.py``, which asserts this module against the reference implementation's own hand-calculated
-expectations.
+    teale_mse_psi uses 120*pi with bit area. The reference pairs 480 with bit area; 480 is the
+    constant for diameter squared (480 N T / (d^2 ROP)), so paired with pi d^2 / 4 it made the
+    rotary part - and therefore total MSE - 4/pi (27.3%) too high. MSE is work per volume
+    drilled: 2 pi N T per revolution, so 120 pi is the constant with area. The reference
+    implementation still has the error; fix it there too, or the next re-copy brings it back.
+
+Do not "improve" any other formula here. If the reference implementation changes, re-transcribe
+and re-run ``tests/test_parity_with_reference.py``, which asserts this module against hand-calculated
+expectations. Oilfield units throughout: mud weight ppg, depth ft (TVD), pressure psi, unless a
+name says otherwise.
 """
 
 from __future__ import annotations
@@ -243,12 +249,18 @@ def annular_velocity_ft_per_min(
 def teale_mse_psi(
     wob_klbf: float, rpm: float, torque_ft_lbf: float, bit_size_in: float, rop_ft_hr: float
 ) -> float:
-    """MSE = WOB / A + (480 x RPM x Torque) / (A x ROP), A = pi/4 x bit_size^2."""
+    """MSE = WOB / A + (120 x pi x RPM x Torque) / (A x ROP), A = pi/4 x bit_size^2.
+
+    The rotary term is work per volume: 2 pi N T per revolution, so with area in in^2 the
+    constant is 120 pi (= 377). The 480 constant belongs with diameter squared
+    (480 N T / (d^2 ROP)); this function divides by pi d^2 / 4, so 480 here made the rotary
+    part 4/pi too high. The reference implementation carries the same error - see the header.
+    """
     bit_area_in2 = math.pi / 4.0 * bit_size_in**2
     if bit_area_in2 <= 0 or rop_ft_hr <= 0:
         return 0.0
     return (wob_klbf * 1000.0 / bit_area_in2) + (
-        480.0 * rpm * torque_ft_lbf / (bit_area_in2 * rop_ft_hr)
+        120.0 * math.pi * rpm * torque_ft_lbf / (bit_area_in2 * rop_ft_hr)
     )
 
 
