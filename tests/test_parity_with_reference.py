@@ -119,19 +119,98 @@ def test_tubular_and_petrophysics() -> None:
     assert pm.barlow_burst_psi(80_000.0, wall, 9.625) == pytest.approx(
         0.875 * 2.0 * 80_000.0 * wall / 9.625
     )
-    dt = 9.625 / wall
-    assert pm.api_collapse_yield_psi(80_000.0, 9.625, wall) == pytest.approx(
-        2.0 * 80_000.0 * (dt - 1.0) / (dt * dt)
-    )
     assert pm.pipe_body_yield_lbs(80_000.0, 5.0, 4.276) == pytest.approx(
         80_000.0 * math.pi / 4.0 * (5.0**2 - 4.276**2)
     )
-    assert pm.cbl_bond_index(5.0, 20.0, 2.0) == pytest.approx(1.0 - 3.0 / 18.0)
-    assert pm.cbl_bond_index(20.0, 20.0, 2.0) == 0.0  # free pipe
     assert pm.arps_hyperbolic_rate(1000.0, 0.01, 0.0, 365.0) == pytest.approx(
         1000.0 * math.exp(-0.01 * 365.0)
     )
     assert pm.arps_hyperbolic_rate(1000.0, 0.01, 1.0, 0.0) == 1000.0
+
+
+# --- API 5C3 collapse, cement bond index, cuttings transport (fixed in 1.3.2) ---------------
+
+
+def test_cuttings_transport_ratio_is_net_rise_over_annular_velocity() -> None:
+    assert pm.cuttings_transport_ratio(100.0, 45.0, 0.0) == pytest.approx(0.55)
+    assert pm.cuttings_transport_ratio(45.0, 45.0, 0.0) == 0.0  # cuttings hang still
+    assert pm.cuttings_transport_ratio(25.0, 45.0, 0.0) == 0.0  # cuttings fall
+    with pytest.raises(ValueError, match="30 deg"):
+        pm.cuttings_transport_ratio(150.0, 45.0, 60.0)
+    with pytest.raises(ValueError, match="slip velocity"):
+        pm.cuttings_transport_ratio(150.0, 0.0, 0.0)
+
+
+def test_cuttings_transport_ratio_applies_to_30_degrees_and_refuses_above() -> None:
+    assert pm.cuttings_transport_ratio(100.0, 45.0, 30.0) == pytest.approx(0.55)
+    for angle in (30.1, 45.0, 70.0, 90.0):
+        with pytest.raises(ValueError, match="30 deg"):
+            pm.cuttings_transport_ratio(100.0, 45.0, angle)
+    with pytest.raises(ValueError, match="30 deg"):
+        pm.cuttings_transport_ratio(100.0, 45.0, -1.0)
+
+
+@pytest.mark.parametrize(
+    ("grade", "od", "wall", "rating"),
+    [  # published API ratings, one or more per collapse regime
+        (80_000.0, 5.5, 0.304, 6290.0),
+        (80_000.0, 7.0, 0.362, 5410.0),
+        (80_000.0, 9.625, 0.472, 4750.0),
+        (55_000.0, 13.375, 0.480, 1950.0),
+        (55_000.0, 20.0, 0.438, 520.0),
+    ],
+)
+def test_api_collapse_matches_published_ratings(grade, od, wall, rating) -> None:
+    assert pm.api_collapse_yield_psi(grade, od, wall) == pytest.approx(rating, abs=10.0)
+
+
+def test_api_collapse_yield_regime() -> None:
+    # D/t = 10: 2 x 80,000 x 9 / 100
+    assert pm.api_collapse_yield_psi(80_000.0, 5.0, 0.5) == pytest.approx(14_400.0)
+
+
+def test_api_collapse_matches_the_published_p110_benchmark() -> None:
+    """7 in, 26 lb/ft P110 at 110 ksi: the literature benchmark gives 6,232 psi (plastic),
+    with D/t boundaries 12.44 / 20.41 / 26.22."""
+    assert pm.api_collapse_yield_psi(110_000.0, 7.0, 0.362) == pytest.approx(6_232.4, abs=0.5)
+
+
+def test_api_collapse_never_exceeds_the_pure_yield_formula() -> None:
+    for yield_psi in (55_000.0, 80_000.0, 110_000.0):
+        for wall in (0.2, 0.3, 0.45, 0.7, 1.0):
+            od = 9.625
+            dt = od / wall
+            yield_only = 2.0 * yield_psi * (dt - 1.0) / (dt * dt)
+            assert pm.api_collapse_yield_psi(yield_psi, od, wall) <= yield_only + 1e-6
+
+
+def test_api_collapse_refuses_zero_geometry() -> None:
+    for bad in ((80_000.0, 9.625, 0.0), (80_000.0, 9.625, 5.0), (0.0, 9.625, 0.472)):
+        with pytest.raises(ValueError):
+            pm.api_collapse_yield_psi(*bad)
+
+
+def test_cbl_bond_index_is_logarithmic() -> None:
+    # Halfway in attenuation between 80 and 5 mV is 20 mV, two halvings out of four.
+    assert pm.cbl_bond_index(20.0, 80.0, 5.0) == pytest.approx(0.5)
+    assert pm.cbl_bond_index(5.0, 80.0, 5.0) == pytest.approx(1.0)
+    assert pm.cbl_bond_index(80.0, 80.0, 5.0) == pytest.approx(0.0)
+    with pytest.raises(ValueError, match="positive amplitudes"):
+        pm.cbl_bond_index(0.0, 80.0, 5.0)
+
+
+def test_cbl_bond_index_table_with_the_packaged_defaults() -> None:
+    """Free pipe 60 mV, cemented 5 mV - the contract's defaults."""
+    assert pm.cbl_bond_index(8.2, 60.0, 5.0) == pytest.approx(0.80, abs=0.01)
+    assert pm.cbl_bond_index(10.0, 60.0, 5.0) == pytest.approx(0.72, abs=0.01)
+    assert pm.cbl_bond_index(16.0, 60.0, 5.0) == pytest.approx(0.53, abs=0.01)
+    assert pm.cbl_bond_index(27.0, 60.0, 5.0) == pytest.approx(0.32, abs=0.01)
+
+
+def test_cbl_bond_index_refuses_non_positive_amplitudes() -> None:
+    for bad in ((0.0, 60.0, 5.0), (-1.0, 60.0, 5.0), (5.0, 0.0, 5.0), (5.0, 60.0, 0.0)):
+        with pytest.raises(ValueError):
+            pm.cbl_bond_index(*bad)
 
 
 # --- quality gate ---------------------------------------------------------

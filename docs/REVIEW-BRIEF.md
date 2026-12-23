@@ -101,7 +101,7 @@ Currently global rules of thumb, which is wrong for at least half of them:
 | Veto at risk >= 60 | Should it also block reduced flow under pack-off risk, stopped rotation, extended stationary time? |
 | Alternative "WOB -3 klbf, RPM +10" | Wrong as a generic: pack-off wants flow and rotation, differential sticking wants overbalance reduced, geometry wants reaming. Replace with "do not add WOB; keep circulating and moving pipe; call the driller"? |
 | ECD warn at 0.9 x FG | Gives 1.6 ppg of margin at 16 ppg FG but 1.1 ppg at 11 ppg. Use absolute ppg margins like `ecd_fg_min_margin` 0.3? |
-| CTR 0.55 / 0.40 | Vertical-well concept; above ~30 deg inclination cuttings beds govern. Deviated-hole model? |
+| CTR 0.55 / 0.40 | Vertical-well concept; the transfer ratio now applies to 30 deg inclination and refuses above it (cuttings beds govern). Deviated-hole model? |
 | Casing DF 1.1 burst / 1.0 collapse / 1.3 tension | Tension 1.3 is low if applied to API joint strength (many use ~1.6). Confirm the basis, add triaxial/VME? |
 | Cementing density delta 0.5 ppg, pressure delta 10%, ZIA 0.7 / 0.5 | 0.5 ppg is loose against normal slurry density control; ZIA cut-offs are arbitrary until calibrated against bond logs |
 | Geosteering 9,000-9,400 ft, 50 ft, 1 ft | One well's placeholders - refuse to run without a target from the well plan? |

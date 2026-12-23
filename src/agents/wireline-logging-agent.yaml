@@ -22,7 +22,7 @@ tier: 2
 tier_name: NPT
 
 summary: >
-  Wireline Logging Agent. Advisory agent, active during Logging: interprets cement bond log amplitude into a bond index (FR-112: BI = 1 - (measured - cemented)/(free - cemented)), builds a
+  Wireline Logging Agent. Advisory agent, active during Logging: interprets cement bond log amplitude into a bond index (FR-112: BI = ln(free/measured) / ln(free/cemented), logarithmic in amplitude; corrected in 1.3.2), builds a
 
 autonomy:
   ceiling: advisory

@@ -1,18 +1,32 @@
 """Physics / petroleum-engineering formulas.
 
 Transcribed from the reference implementation ``safety/physics_models.py`` so the plugin and
-the platform return identical numbers for identical inputs, with ONE deliberate exception:
+the platform return identical numbers for identical inputs, with FOUR deliberate exceptions:
 
     teale_mse_psi uses 120*pi with bit area. The reference pairs 480 with bit area; 480 is the
     constant for diameter squared (480 N T / (d^2 ROP)), so paired with pi d^2 / 4 it made the
     rotary part - and therefore total MSE - 4/pi (27.3%) too high. MSE is work per volume
-    drilled: 2 pi N T per revolution, so 120 pi is the constant with area. The reference
-    implementation still has the error; fix it there too, or the next re-copy brings it back.
+    drilled: 2 pi N T per revolution, so 120 pi is the constant with area.
+
+    api_collapse_yield_psi now selects which of the four API 5C3 collapse formulas governs from
+    D/t (yield, plastic, transition, elastic). It returned only the yield formula, which holds
+    for thick pipe (D/t up to 12-16, grade dependent) and rated thin casing up to 4.6x too high.
+
+    cbl_bond_index is logarithmic in amplitude: ln(free/measured) / ln(free/cemented).
+    Attenuation follows the logarithm, so the linear-amplitude blend overstated poor bonds.
+
+    cuttings_transport_ratio is (Va - Vslip) / Va - how fast cuttings rise compared with the
+    mud. It returned Va/Vslip adjusted by an angle factor, which reads 1.0 while cuttings fall.
+    It is applied to 30 degrees of inclination and refuses above that: a cuttings bed governs
+    there and this ratio does not describe it.
+
+The reference implementation still has these errors; fix them there too, or the next re-copy
+brings them back.
 
 Do not "improve" any other formula here. If the reference implementation changes, re-transcribe
-and re-run ``tests/test_parity_with_reference.py``, which asserts this module against hand-calculated
-expectations. Oilfield units throughout: mud weight ppg, depth ft (TVD), pressure psi, unless a
-name says otherwise.
+and re-run ``tests/test_parity_with_reference.py``, which asserts this module against published
+ratings and hand calculations. Oilfield units throughout: mud weight ppg, depth ft (TVD),
+pressure psi, unless a name says otherwise.
 """
 
 from __future__ import annotations
@@ -302,12 +316,21 @@ def archie_water_saturation(
 def cuttings_transport_ratio(
     annular_velocity_ft_min: float, slip_velocity_ft_min: float, inclination_deg: float
 ) -> float:
-    """CTR (high-angle corrected); adequate hole cleaning at CTR >= 0.55."""
+    """CTR = 1 - slip / annular velocity (clamped 0-1); adequate hole cleaning at CTR >= 0.55.
+
+    Near-vertical hole only. Above 30 deg cuttings form a bed and this ratio does not describe
+    cleaning, so it raises instead of returning a number that reads as valid.
+    """
     if slip_velocity_ft_min <= 0:
-        return 1.0
-    f_inc = 1.0 + 0.3 * math.sin(2.0 * math.radians(inclination_deg))
-    va_effective = annular_velocity_ft_min * math.cos(math.radians(inclination_deg))
-    return max(0.0, min(1.0, va_effective / (slip_velocity_ft_min * f_inc)))
+        raise ValueError(f"slip velocity must be positive; got {slip_velocity_ft_min} ft/min")
+    if not 0.0 <= inclination_deg <= 30.0:
+        raise ValueError(
+            f"cuttings transport ratio applies from 0 to 30 deg; got {inclination_deg}. "
+            "Use a cuttings-bed model at higher angle"
+        )
+    if annular_velocity_ft_min <= slip_velocity_ft_min:
+        return 0.0  # cuttings do not rise
+    return 1.0 - slip_velocity_ft_min / annular_velocity_ft_min
 
 
 # --- Trajectory ------------------------------------------------------------
@@ -392,11 +415,28 @@ def barlow_burst_psi(yield_strength_psi: float, wall_in: float, od_in: float) ->
 
 
 def api_collapse_yield_psi(yield_strength_psi: float, od_in: float, wall_in: float) -> float:
-    """API 5C3 yield-strength collapse."""
-    if wall_in <= 0 or od_in <= 0:
-        return 0.0
-    dt = od_in / wall_in
-    return 2.0 * yield_strength_psi * (dt - 1.0) / (dt * dt)
+    """API 5C3 collapse: yield, plastic, transition or elastic, whichever governs at this D/t.
+
+    No axial load or internal pressure: tension lowers collapse resistance.
+    """
+    if yield_strength_psi <= 0 or wall_in <= 0 or od_in <= 2.0 * wall_in:
+        raise ValueError("collapse needs positive yield strength and wall, and OD above 2 x wall")
+    y, dt = yield_strength_psi, od_in / wall_in
+    a = 2.8762 + 1.0679e-6 * y + 2.1301e-11 * y**2 - 5.3132e-17 * y**3
+    b = 0.026233 + 5.0609e-7 * y
+    c = -465.93 + 0.030867 * y - 1.0483e-8 * y**2 + 3.6989e-14 * y**3
+    r = b / a
+    z = 3.0 * r / (2.0 + r)
+    f = 46.95e6 * z**3 / (y * (z - r) * (1.0 - z) ** 2)
+    g = f * r
+    k = b + c / y
+    if dt <= (math.sqrt((a - 2.0) ** 2 + 8.0 * k) + (a - 2.0)) / (2.0 * k):
+        return 2.0 * y * (dt - 1.0) / dt**2
+    if dt <= y * (a - f) / (c + y * (b - g)):
+        return y * (a / dt - b) - c
+    if dt <= (2.0 + r) / (3.0 * r):
+        return y * (f / dt - g)
+    return 46.95e6 / (dt * (dt - 1.0) ** 2)
 
 
 def pipe_body_yield_lbs(yield_strength_psi: float, od_in: float, id_in: float) -> float:
@@ -408,11 +448,19 @@ def pipe_body_yield_lbs(yield_strength_psi: float, od_in: float, id_in: float) -
 
 
 def cbl_bond_index(measured_amp: float, free_pipe_amp: float, cemented_amp: float) -> float:
-    """BI = 1 - (measured - cemented)/(free - cemented). 1.0 cemented, 0.0 free pipe."""
-    denom = free_pipe_amp - cemented_amp
-    if denom <= 0:
-        return 0.0
-    return max(0.0, min(1.0, 1.0 - (measured_amp - cemented_amp) / denom))
+    """Cement bond index from attenuation: BI = ln(free/measured) / ln(free/cemented).
+
+    1.0 = cemented, 0.0 = free pipe. Attenuation follows the logarithm of amplitude, so the old
+    linear blend overstated a poor bond: 16 mV out of 60 is 0.53 here, not 0.80. Zero or negative
+    amplitudes carry no ratio and raise.
+    """
+    if measured_amp <= 0 or cemented_amp <= 0 or free_pipe_amp <= cemented_amp:
+        raise ValueError(
+            "bond index needs positive amplitudes, with free pipe above cemented; got "
+            f"measured={measured_amp}, free={free_pipe_amp}, cemented={cemented_amp}"
+        )
+    bond = math.log(free_pipe_amp / measured_amp) / math.log(free_pipe_amp / cemented_amp)
+    return max(0.0, min(1.0, bond))
 
 
 # --- Decline analysis -----------------------------------------------------

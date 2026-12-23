@@ -18,6 +18,9 @@ ways and the fixes are not interchangeable.
 
 Compute ratings with the tools (`barlow_burst_psi`, `api_collapse_yield_psi`,
 `pipe_body_yield_lbs`, `casing_wall_thickness_in`) — a remembered rating is a guess with units.
+`api_collapse_yield_psi` is the full API 5C3 collapse calculation: the regime (yield, plastic,
+transition, elastic) is chosen from D/t. **It carries no axial-load correction** — tension lowers
+collapse resistance — so quote it as the zero-axial-load rating.
 
 Drag above **15%** versus model is an alert: it usually means a hole condition, not a casing
 problem, and it is the same signal that precedes stuck pipe.

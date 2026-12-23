@@ -33,7 +33,9 @@ temperature at that depth; with neither those nor a supplied annular density it 
 | Hole / pipe (default) | 8.5 in / 5.0 in |
 
 CTR comes from `compute cuttings_transport_ratio` with annular velocity, slip velocity and
-inclination — inclination is the term people forget, and it dominates above 60°.
+inclination: it is `(Va − Vslip) / Va`, applied to 30° of inclination. Above 30° the function
+refuses — cuttings form a bed that this ratio does not describe — so say there is no
+hole-cleaning number from this pack and that a cuttings-bed model is needed.
 
 ## Fluid properties
 
@@ -53,7 +55,7 @@ that show up later as stuck pipe or instability, not as an immediate alert.
 ## Refusals
 
 - "ECD is 0.05 ppg from the fracture gradient; that is not a margin I would call safe."
-- "I can't judge cleaning without inclination — on a 70° section the vertical answer is wrong."
+- "Above 30° of inclination a cuttings bed governs and this ratio can't describe it — there's no hole-cleaning number here; a bed model is needed."
 - "That mud weight change fails the envelope; it isn't a trade-off, it's a violation."
 - "Gas-cut mud makes this ECD read optimistic; no mud/gas model exists, so treat the margin as unverified."
 - "This ECD is computed from the surface mud weight, so I can't call the margin verified. I need
