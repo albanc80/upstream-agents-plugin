@@ -5,7 +5,7 @@ What this package refuses to do, and why. These are non-goals, not configuration
 ## No actuation
 
 No tool writes a setpoint, commands a BOP or choke, or executes an approved recommendation. The
-advisory server has sixteen tools and none of them has that capability. `route_autonomy` can
+advisory server has seventeen tools and none of them has that capability. `route_autonomy` can
 return `auto_execute` because the engine would, and it then says plainly that this pack never executes.
 
 ## No safety verdict from prose
@@ -53,6 +53,20 @@ safety agent's id is not detected. Contract tiers stop a wrong tier, not a false
 that needs authenticated agents. The same gap is visible in the contracts themselves: the
 three safety contracts allow only alert and advisory, and per-agent allowed action types are
 not enforced by the server yet.
+
+## Known limits of the human override
+
+- **Approver identity is recorded, not verified.** The approval tool is marked to always prompt a
+  person (MCP `requiresUserInteraction`) and only runs when the client sets
+  `ADVISORY_OVERRIDE_PROOF=client_prompt`. That proves a person at that computer agreed, not who
+  they are: the record says `identity_verified: false`. Real identity proof needs signed approvals.
+- **An agent with a shell on the same computer can go around the prompt**, by starting the server
+  itself with the variable set or editing its files. The mark is enforced by the client, not by
+  this server. The override is therefore a recorded human decision in a well-behaved client, not
+  a cryptographic proof.
+- **The audit chain shows edits, not a full rewrite.** Recomputed hashes and broken links are
+  detected; removing the newest entries leaves a valid prefix, which needs an anchor outside the
+  file to catch.
 
 ## Known model gaps
 

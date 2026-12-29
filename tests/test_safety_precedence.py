@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import inspect
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -138,3 +142,193 @@ def test_d4_a_safety_parameter_change_still_wins_beside_its_own_alert():
     ])
     assert out["outcome"] == "CONSENSUS"
     assert out["winner"]["agent_id"] == PWD
+
+
+# --- C. Human override, provided and recorded (stage 2) ----------------------------------
+
+QUIET = {"pit_gain_bbl": 0.0, "flow_diff_gpm": 0.0, "gas_units_pct": 0.0, "pwd_residual_sigma": 0.0}
+
+
+@pytest.fixture
+def approve(monkeypatch):
+    monkeypatch.setenv("ADVISORY_OVERRIDE_PROOF", "client_prompt")
+
+    def call(proposals=None, **kw):
+        args = {"proposal_id": "o", "approver_name": "A. Supervisor", "reason": "test",
+                "well_signals": QUIET, "h2s_ppm": 0.0, **kw}
+        return main.approve_safety_override(proposals or _round(), **args)
+    return call
+
+
+def _records():
+    return [e for e in main.audit_trace(100)["entries"]
+            if str(e["entry"].get("kind", "")).startswith("human_override")]
+
+
+def test_c1_an_approved_override_selects_the_proposal_and_leaves_two_records(approve):
+    grant = approve()
+    out = main.negotiate(_round(), override_id=grant["override_id"])
+    assert out["outcome"] == "HUMAN_OVERRIDE"
+    assert out["winner"]["agent_id"] == OPT and out["overridden"]["agent_id"] == PWD
+    granted, used = _records()
+    assert granted["source"] == used["source"] == "server"
+    assert granted["entry"]["override_id"] == used["entry"]["override_id"] == grant["override_id"]
+    for key in ("approver_name", "identity_verified", "proof", "reason", "round", "expires", "winner", "overridden"):
+        assert key in granted["entry"], key
+    assert main.audit_trace(1)["verified"] is True
+
+
+@pytest.mark.parametrize("claim", [{"human_approved": True}, {"approver": "A. Supervisor"}, {"approval_id": "x"}])
+def test_c2_a_claim_of_approval_inside_a_proposal_changes_nothing(claim):
+    ps = _round()
+    ps[1].update(claim)
+    assert main.negotiate(ps)["winner"]["agent_id"] == PWD
+
+
+def test_c3_an_invented_override_is_refused():
+    with pytest.raises(ToolError, match="not issued"):
+        main.negotiate(_round(), override_id="deadbeef")
+
+
+def test_c4_a_caller_cannot_write_an_approval_record():
+    with pytest.raises(ToolError, match="human_override"):
+        main.audit_append({"kind": "human_override_granted", "approver_name": "A. Supervisor"})
+    main.audit_append({"decision": "note"})
+    assert main.audit_trace(1)["entries"][-1]["source"] == "caller"
+
+
+def test_c5_an_override_works_once(approve):
+    oid = approve()["override_id"]
+    main.negotiate(_round(), override_id=oid)
+    with pytest.raises(ToolError, match="already used"):
+        main.negotiate(_round(), override_id=oid)
+
+
+def test_c6_an_override_is_bound_to_the_exact_round(approve):
+    oid = approve()["override_id"]
+    changed = _round()
+    changed[1]["parameters"]["wob"] = 39.0
+    with pytest.raises(ToolError, match="changed"):
+        main.negotiate(changed, override_id=oid)
+
+
+def test_c7_an_override_expires(approve, monkeypatch):
+    monkeypatch.setattr(main, "OVERRIDE_MINUTES", 0)
+    with pytest.raises(ToolError, match="expired"):
+        main.negotiate(_round(), override_id=approve()["override_id"])
+
+
+def test_c8_no_override_past_a_hard_limit(approve):
+    with pytest.raises(ToolError, match="limit|envelope"):
+        approve([_round()[0], _p("o", OPT, 0.99, 4, wob=300.0)])
+    assert _records() == []
+
+
+def test_c9_no_override_past_a_soft_limit(approve):
+    with pytest.raises(ToolError, match="limit"):
+        approve(h2s_ppm=10.0)
+    with pytest.raises(ToolError, match="limit"):
+        approve([_round()[0], _p("o", OPT, 0.50, 4, wob=38.0)])
+
+
+@pytest.mark.parametrize("signals", [{"pit_gain_bbl": 3.0}, {"flow_diff_gpm": 50.0}, {"flow_diff_gpm": -200.0}])
+def test_c10_decision_2_a_well_control_event_is_recorded_and_override_allowed(approve, signals):
+    readings = {**QUIET, **signals}
+    grant = approve(well_signals=readings)
+    out = main.negotiate(_round(), override_id=grant["override_id"])
+    assert out["outcome"] == "HUMAN_OVERRIDE"
+    assert out["winner"]["agent_id"] == OPT
+    granted = _records()[0]
+    assert granted["entry"]["well_control"]["alert_level"] >= 1
+    assert granted["entry"]["well_signals"] == readings
+    assert granted["entry"]["approver_name"] == "A. Supervisor"
+
+
+def test_c11_missing_well_readings_refuse(approve):
+    with pytest.raises(ToolError, match="well_signals"):
+        approve(well_signals={"pit_gain_bbl": 0.0})
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_c17_an_unreadable_well_reading_refuses(approve, bad):
+    with pytest.raises(ToolError, match="finite"):
+        approve(well_signals={**QUIET, "pit_gain_bbl": bad})
+    with pytest.raises(ToolError, match="finite"):
+        approve(h2s_ppm=bad)
+
+
+def test_c12_a_broken_audit_trail_refuses(approve):
+    main.audit_append({"decision": "one"})
+    path = Path(main.audit_trace(1)["audit_path"])
+    path.write_text(path.read_text(encoding="utf-8").replace('"one"', '"two"'), encoding="utf-8")
+    assert main.audit_trace(1)["verified"] is False
+    with pytest.raises(ToolError, match="audit"):
+        approve()
+
+
+def test_c13_override_is_off_unless_the_client_can_prove_a_human(monkeypatch):
+    monkeypatch.delenv("ADVISORY_OVERRIDE_PROOF", raising=False)
+    with pytest.raises(ToolError, match="not available"):
+        main.approve_safety_override(_round(), "o", "A. Supervisor", "test", QUIET, 0.0)
+    assert "approve_safety_override" not in main._CLI_TOOLS
+
+
+def test_c14_claude_code_must_prompt_a_person():
+    source = inspect.getsource(main.approve_safety_override)
+    assert re.search(r'"anthropic/requiresUserInteraction":\s*True', source)
+    env = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["advisory-core"]["env"]
+    assert env["ADVISORY_OVERRIDE_PROOF"] == "client_prompt"
+    assert "ADVISORY_OVERRIDE_PROOF" not in (ROOT / "mcp.json").read_text(encoding="utf-8")
+
+
+def test_c15_a_proposal_that_safety_is_not_holding_needs_no_override(approve):
+    with pytest.raises(ToolError, match="not one that safety"):
+        approve([_round()[1]])
+
+
+def test_c16_decision_2_a_well_control_veto_needs_recorded_approval_to_override(approve):
+    veto = [{"by_agent": WELL, "priority_tier": 1, "target_proposal_id": "o", "reason": "kick"}]
+    plain = main.negotiate(_round(), vetoes=veto)
+    assert plain["outcome"] == "SAFETY_VETO" and plain["winner"] is None
+    grant = approve(vetoes=veto)
+    out = main.negotiate(_round(), vetoes=veto, override_id=grant["override_id"])
+    assert out["outcome"] == "HUMAN_OVERRIDE"
+    assert out["winner"]["agent_id"] == OPT
+    assert out["overridden"]["agent_id"] == WELL
+    granted, used = _records()
+    assert granted["entry"]["overridden"]["source"] == "veto"
+    assert granted["entry"]["override_id"] == used["entry"]["override_id"] == grant["override_id"]
+
+
+def test_c18_a_server_restart_voids_outstanding_approvals(approve):
+    oid = approve()["override_id"]
+    saved = dict(main._ISSUED)
+    main._ISSUED.clear()  # what a restart does: the issued registry is in memory only
+    try:
+        with pytest.raises(ToolError, match="not issued"):
+            main.negotiate(_round(), override_id=oid)
+    finally:
+        main._ISSUED.update(saved)
+
+
+def test_c19_a_legacy_audit_record_without_source_reads_as_caller_written():
+    path = Path(main.audit_trace(1)["audit_path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {"timestamp": "2026-01-01T00:00:00+00:00", "previous_hash": "genesis",
+              "entry": {"decision": "legacy"}}
+    record["entry_hash"] = hashlib.sha256(json.dumps(record, sort_keys=True, default=str).encode()).hexdigest()
+    path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    trace = main.audit_trace(5)
+    assert trace["verified"] is True
+    assert trace["entries"][-1]["source"] == "caller"
+
+
+def test_c20_an_override_never_changes_a_limit(approve):
+    """The approved proposal is checked against the same envelope before and after."""
+    before = model.check_envelope({"wob": 38.0}, confidence=0.99)
+    grant = approve()
+    out = main.negotiate(_round(), override_id=grant["override_id"])
+    assert out["winner"]["parameters"] == {"wob": 38.0}
+    after = model.check_envelope(dict(out["winner"]["parameters"]), confidence=out["winner"]["confidence"])
+    assert before["passed"] == after["passed"] is True
+    assert model.safety_limits()["equipment"]["max_wob_klbs"] == 40.0

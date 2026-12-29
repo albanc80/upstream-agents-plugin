@@ -121,8 +121,8 @@ mcp.json             declares the advisory-core stdio server
 skills/              11 Agent Skills (SKILL.md + references)
 src/agents/          17 agent contracts: tier, veto, thresholds, citations
 src/policies/        safety envelope, veto matrix, never-do list, site defaults
-servers/advisory_core deterministic advisory spine — 16 MCP tools, 33 formulas
-tests/               193 tests: parity, behaviour, safety precedence, site intake, claim guard
+servers/advisory_core deterministic advisory spine — 17 MCP tools, 33 formulas
+tests/               218 tests: parity, behaviour, safety precedence, site intake, claim guard
 examples/            gas-influx walkthrough — 18 asserted values, runs in CI
 docs/                INSTALL, BOUNDARIES, THRESHOLDS-TRACE, REVIEW-BRIEF
 tools/validate.py    manifest + contract + skill + provenance gate
@@ -136,7 +136,9 @@ SECURITY.md          what to report, and how
 
 `list_capabilities`, `list_channels`, `list_formulas`, `compute`, `qse_score_sample`,
 `check_safety_envelope`, `route_autonomy`, `negotiate`, `well_control_assess`, `audit_append`,
-`audit_trace`.
+`audit_trace`. A seventeenth tool, `approve_safety_override`, applies only where the client
+prompts a person on every call: it records a one-use, 15-minute human approval that lets a
+lower-tier proposal win over a safety hold, and it is never offered through `--call`.
 
 They read their thresholds from the packaged contracts, so a tool and the skill that cites it
 cannot disagree. `compute` covers 33 formulas transcribed from the engine — including MAASP,
@@ -229,7 +231,7 @@ pasting into Hermes, Codex or Claude, and the anti-patterns that mean a client i
 
 ```bash
 python tools/validate.py                                         # expect PASS 0 failures
-uv run --with pytest --with pyyaml -- python -m pytest tests -q   # expect 193 passed
+uv run --with pytest --with pyyaml -- python -m pytest tests -q   # expect 218 passed
 uv run --script servers/advisory_core/main.py --selftest         # expect 5 [OK] lines
 hermes plugins validate .                                        # portable v1 accepted
 ```

@@ -89,8 +89,18 @@ negotiation:
     - CONSENSUS
     - SAFETY_VETO
     - SAFETY_HOLD
+    - HUMAN_OVERRIDE
     - DEADLOCK
     - TIMEOUT
+
+human_override:
+  outcome: HUMAN_OVERRIDE
+  approver: "any named person or role; recorded, not verified (identity_verified: false)"
+  single_use: true
+  lifetime_minutes: 15          # authored here, not an industry figure
+  proof: client_prompt          # ADVISORY_OVERRIDE_PROOF; off unless the client is known to prompt a person
+  changes_limits: false         # an approval changes who wins, never a limit
+  record: [human_override_granted, human_override_used]
 
 autonomy:
   levels: 1..5

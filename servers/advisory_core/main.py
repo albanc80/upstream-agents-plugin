@@ -19,8 +19,12 @@ import inspect
 import json
 import math
 import os
+import secrets
 import sys
-from datetime import UTC, datetime
+import threading
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +175,153 @@ def _last_hash() -> str:
         return "unverified"
 
 
+_AUDIT_GENESIS = "genesis"
+
+
+def _entry_hash(record: dict[str, Any]) -> str:
+    """Canonical hash of one audit record, defined once for both the writer and the verifier."""
+    body = {key: value for key, value in record.items() if key != "entry_hash"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def verify_chain(path: Path | None = None) -> dict[str, Any]:
+    """Walk the whole trail and report the first entry that does not hold up.
+
+    Detects edited content (hash mismatch), an edited entry whose own hash was recomputed (the
+    next entry records the old one), deleted or reordered entries (broken previous_hash link),
+    unreadable lines and missing hashes. It cannot detect removal of the newest entries: the
+    surviving prefix is a valid chain, which is stated as a limit rather than implied away.
+    """
+    path = path or _audit_path()
+    report: dict[str, Any] = {
+        "verified": True,
+        "entries": 0,
+        "first_bad_index": None,
+        "problems": [],
+    }
+    if not path.exists():
+        return report
+
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    report["entries"] = len(lines)
+    expected_previous = _AUDIT_GENESIS
+
+    def bad(index: int, message: str) -> None:
+        report["verified"] = False
+        if report["first_bad_index"] is None:
+            report["first_bad_index"] = index
+        report["problems"].append(f"entry {index}: {message}")
+
+    for index, line in enumerate(lines):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            bad(index, "unreadable line (not JSON) — cannot be verified")
+            continue
+        if not isinstance(record, dict):
+            bad(index, "unreadable line (not a JSON object)")
+            continue
+        recorded = record.get("entry_hash")
+        if not recorded:
+            bad(index, "missing entry_hash")
+        elif _entry_hash(record) != recorded:
+            bad(index, "content does not match its entry_hash — the entry was edited")
+        linked = record.get("previous_hash")
+        if linked != expected_previous:
+            bad(
+                index,
+                f"previous_hash {linked!r} does not link to the preceding entry "
+                f"{expected_previous!r} — an entry was removed, reordered or rewritten",
+            )
+        if recorded:
+            expected_previous = recorded
+    return report
+
+
+_AUDIT_MUTEX = threading.Lock()
+
+
+def _lock_file(fh, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    if os.name == "nt":
+        import msvcrt
+
+        while True:
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("another writer holds the audit trail")
+                time.sleep(0.01)
+    else:  # pragma: no cover - exercised on POSIX
+        import fcntl
+
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise TimeoutError("another writer holds the audit trail")
+                time.sleep(0.01)
+
+
+def _unlock_file(fh) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:  # pragma: no cover
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _audit_lock(timeout: float = 10.0):
+    """Serialise writers across threads and processes, so two callers cannot chain to the same
+    previous hash and fork the trail."""
+    trail = _audit_path()
+    lock_path = trail.parent / f"{trail.name}.lock"
+    with _AUDIT_MUTEX:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+b") as handle:
+            if handle.seek(0, os.SEEK_END) == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            _lock_file(handle, timeout)
+            try:
+                yield
+            finally:
+                _unlock_file(handle)
+
+
+def _append_audit(entry: dict[str, Any], source: str) -> dict[str, Any]:
+    """Append one record, stamped source='server' or 'caller' inside the hashed body.
+
+    Raises on failure: a caller that cannot write a record must not report success.
+    """
+    path = _audit_path()
+    with _audit_lock():
+        record: dict[str, Any] = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "previous_hash": _last_hash(),
+            "source": source,
+            "entry": entry,
+        }
+        record["entry_hash"] = _entry_hash(record)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+    return record
+
+
 # --------------------------------------------------------------------------- tools
 
 
@@ -190,7 +341,7 @@ def list_capabilities() -> dict[str, Any]:
             "qse_score_sample", "check_safety_envelope", "route_autonomy",
             "negotiate", "well_control_assess", "audit_append", "audit_trace",
             "list_calibration", "site_data_request", "site_intake",
-            "ecd_assess", "quality_floor_assess",
+            "ecd_assess", "quality_floor_assess", "approve_safety_override",
         ],
         "formulas_available": len(FORMULAS),
         "envelope_site_validated": model.envelope_site_validated(),
@@ -502,6 +653,7 @@ def negotiate(
     vetoes: list[dict[str, Any]] | None = None,
     window_ms: float = 2000.0,
     elapsed_ms: float = 0.0,
+    override_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve conflicting proposals through the four-step negotiation.
 
@@ -511,11 +663,19 @@ def negotiate(
     filled in), and only the veto holders in veto-matrix.yaml may veto. Returns the winner,
     every rejection, generated alternatives, safety_precedence and the outcome: CONSENSUS,
     SAFETY_VETO, SAFETY_HOLD, DEADLOCK or TIMEOUT.
+
+    override_id redeems a one-use approval from approve_safety_override for this exact round.
+    Without a valid approval a lower-tier agent never wins over a safety agent, and approval
+    fields inside a proposal have no effect; with one the outcome is HUMAN_OVERRIDE, naming
+    the winner and the safety proposal it replaced.
     """
     try:
-        return _calibrated(model.negotiate(proposals, vetoes, window_ms=window_ms, elapsed_ms=elapsed_ms))
+        base = model.negotiate(proposals, vetoes, window_ms=window_ms, elapsed_ms=elapsed_ms)
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
+    if override_id is None:
+        return _calibrated(base)
+    return _calibrated(_apply_override(base, proposals, vetoes, str(override_id)))
 
 
 @mcp.tool()
@@ -562,33 +722,379 @@ def audit_append(entry: dict[str, Any]) -> dict[str, Any]:
     """Append a decision record to the tamper-evident audit trail.
 
     Include agent, tier, confidence, rejections, winner and approver. Each entry is chained
-    to the previous one by hash so a silent edit is detectable.
+    to the previous one by hash so a silent edit is detectable, and every record carries
+    source: caller (or source: server for the records the server writes itself, such as an
+    override approval). Entries whose kind starts with human_override are refused here.
     """
-    path = _audit_path()
-    previous = _last_hash()
-    record = {
-        "timestamp": datetime.now(UTC).isoformat(),
-        "previous_hash": previous,
-        "entry": entry,
+    if not isinstance(entry, dict) or not entry:
+        raise ToolError("entry must be a non-empty object to record")
+    kind = str(entry.get("kind", ""))
+    if kind.startswith("human_override"):
+        raise ToolError(
+            f"refused: entries of kind {kind!r} may only be written by the server itself, when it "
+            "grants or uses a safety override; a caller cannot record one."
+        )
+    try:
+        record = _append_audit(entry, "caller")
+    except Exception as exc:  # noqa: BLE001 - report the failure rather than claim a record
+        raise ToolError(f"the audit trail could not be written: {exc}") from exc
+    return {
+        "appended": True,
+        "path": str(_audit_path()),
+        "entry_hash": record["entry_hash"],
+        "source": "caller",
     }
-    blob = json.dumps(record, sort_keys=True, default=str).encode()
-    record["entry_hash"] = hashlib.sha256(blob).hexdigest()
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, sort_keys=True, default=str) + "\n")
-    return {"appended": True, "path": str(path), "entry_hash": record["entry_hash"]}
 
 
 @mcp.tool()
 def audit_trace(limit: int = 20) -> dict[str, Any]:
-    """Read the most recent audit entries, oldest first."""
+    """Read the most recent audit entries, oldest first, with the hash chain verified.
+
+    Recomputes every record's hash and checks each previous_hash link; returns verified and
+    problems. Records written before source existed have no source field and are reported as
+    caller-written.
+    """
     path = _audit_path()
-    if not path.exists():
-        return {"entries": [], **_audit_location()}
-    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    return {
+    report = verify_chain(path)
+    base: dict[str, Any] = {
         **_audit_location(),
-        "entries": [json.loads(ln) for ln in lines[-max(1, limit):]],
-        "total": len(lines),
+        "verified": report["verified"],
+        "problems": report["problems"],
+        "first_bad_index": report["first_bad_index"],
+    }
+    if not path.exists():
+        return {**base, "entries": [], "total": 0}
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    entries: list[dict[str, Any]] = []
+    for ln in lines[-max(1, limit):]:
+        try:
+            rec = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict):
+            # Set after verification: the hash was computed over the record as written.
+            rec.setdefault("source", "caller")
+            entries.append(rec)
+    return {**base, "entries": entries, "total": len(lines)}
+
+
+# --- Human override of a safety precedence hold -------------------------------------------
+
+# Authored value (see veto-matrix.yaml human_override): the approval lives 15 minutes, works
+# once, is bound to the exact round, and is void on restart because it is held in memory only.
+OVERRIDE_MINUTES = 15
+_WELL_READINGS = ("pit_gain_bbl", "flow_diff_gpm", "gas_units_pct", "pwd_residual_sigma")
+_ISSUED: dict[str, dict[str, Any]] = {}
+
+
+def _canonical(value: Any) -> Any:
+    """Numbers to float so 38 and 38.0 hash the same round."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, dict):
+        return {str(k): _canonical(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, (list, tuple)):
+        return [_canonical(v) for v in value]
+    return value
+
+
+def _round_hash(proposals: list[dict[str, Any]], vetoes: list[dict[str, Any]]) -> str:
+    """A commitment to the exact proposals and vetoes an approval was granted for."""
+    body = json.dumps(_canonical({"proposals": proposals, "vetoes": vetoes}), sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _normalised_round(
+    proposals: list[dict[str, Any]] | None, vetoes: list[dict[str, Any]] | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Proposals and vetoes with the contract tier stamped in — the round as the server sees it."""
+    props: list[dict[str, Any]] = []
+    for p in proposals or []:
+        props.append({**p, "priority_tier": model.agent_tier(str(p.get("agent_id", "")))})
+    vs: list[dict[str, Any]] = []
+    for v in vetoes or []:
+        vs.append({**v, "priority_tier": model.agent_tier(str(v.get("by_agent", "")))})
+    return props, vs
+
+
+def _summary(proposal: dict[str, Any]) -> dict[str, Any]:
+    keys = ("proposal_id", "agent_id", "priority_tier", "confidence", "action_type", "parameters", "source")
+    return {k: proposal[k] for k in keys if k in proposal}
+
+
+def _well_control_from(signals: dict[str, float]) -> dict[str, Any]:
+    """The server's own well-control state from the readings supplied, never a caller's claim."""
+    if all(float(signals[k]) == 0.0 for k in _WELL_READINGS):
+        # well_control_assess refuses an all-zero call by design; four sent zeros are a quiet well.
+        return {"alert_level": 0, "alert_name": "Normal", "classification": "NORMAL", "kick_probability": 0.0}
+    out = model.well_control_assess(**{k: signals[k] for k in _WELL_READINGS})
+    return {
+        "alert_level": out.get("alert_level"),
+        "alert_name": out.get("alert_name"),
+        "classification": out.get("classification"),
+        "kick_probability": out.get("kick_probability"),
+    }
+
+
+@mcp.tool(meta={"anthropic/requiresUserInteraction": True})
+def approve_safety_override(
+    proposals: list[dict[str, Any]],
+    proposal_id: str,
+    approver_name: str,
+    reason: str,
+    well_signals: dict[str, float],
+    h2s_ppm: float,
+    vetoes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Ask the human to approve a lower-tier proposal over a safety hold, and record the approval.
+
+    Marked to always prompt a person where the client honours the MCP requiresUserInteraction
+    annotation, and refused unless the client sets ADVISORY_OVERRIDE_PROOF=client_prompt; it is
+    never offered through --call. Pass the whole round (proposals, vetoes), the proposal the
+    person approved, their name or role, the reason, all four well readings and H2S. The server
+    works out the well-control level from the readings itself, refuses any proposal that
+    breaks a limit, and writes the approval record before returning the override_id that
+    negotiate(override_id=...) redeems. The approval is bound to this exact round, works once,
+    expires after OVERRIDE_MINUTES, is void on server restart, and changes who wins — never a
+    limit. Approver identity is recorded, not verified (identity_verified: false).
+    """
+    proof = str(os.environ.get("ADVISORY_OVERRIDE_PROOF") or "").strip()
+    if proof != "client_prompt":
+        raise ToolError(
+            "safety override is not available in this client: the approval tool only runs where "
+            "the client is known to prompt a person on every call "
+            "(ADVISORY_OVERRIDE_PROOF=client_prompt). No approval was recorded."
+        )
+
+    report = verify_chain(_audit_path())
+    if not report["verified"]:
+        raise ToolError(
+            "the audit trail does not verify, so no approval can be recorded or trusted: "
+            + "; ".join(report["problems"][:3])
+        )
+
+    name = str(approver_name or "").strip()
+    why = str(reason or "").strip()
+    if not name:
+        raise ToolError("approver_name is required: an approval needs a named person or role.")
+    if not why:
+        raise ToolError("reason is required: say why the safety hold should be overridden.")
+    if not isinstance(well_signals, dict):
+        raise ToolError(
+            "well_signals must be an object with all four readings: " + ", ".join(_WELL_READINGS)
+        )
+    missing = [k for k in _WELL_READINGS if k not in well_signals]
+    if missing:
+        raise ToolError(
+            "well_signals is missing reading(s): " + ", ".join(missing)
+            + ". All four readings must be sent: " + ", ".join(_WELL_READINGS) + "."
+        )
+    try:
+        signals = {k: model._finite(k, well_signals[k]) for k in _WELL_READINGS}
+        h2s = model._finite("h2s_ppm", h2s_ppm)
+        props_norm, vetoes_norm = _normalised_round(proposals, vetoes)
+        base = model.negotiate(proposals, vetoes)
+        well_control = _well_control_from(signals)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+    held_ids = list((base.get("safety_precedence") or {}).get("held_proposal_ids") or [])
+    if proposal_id not in held_ids:
+        raise ToolError(
+            f"refused: proposal {proposal_id!r} is not one that safety holds in this round "
+            f"(held: {held_ids or 'none'}). An approval selects only a proposal safety holds."
+        )
+
+    proposal_ids = [str(p.get("proposal_id", f"p{i}")) for i, p in enumerate(proposals)]
+    selected = next((p for pid, p in zip(proposal_ids, props_norm) if pid == proposal_id), None)
+    if selected is None:
+        raise ToolError(
+            f"refused: no proposal has id {proposal_id!r} in this round (ids: {proposal_ids})."
+        )
+
+    try:
+        verdict = model.check_envelope(
+            dict(selected.get("parameters") or {}),
+            action_type=str(selected.get("action_type", "parameter_change")),
+            confidence=float(selected.get("confidence", 0.0)),
+            h2s_ppm=h2s,
+        )
+    except ValueError as exc:
+        raise ToolError(f"refused: the selected proposal breaks a safety limit: {exc}") from exc
+    if verdict.get("hard_violation"):
+        raise ToolError(
+            "refused: the selected proposal breaches the safety envelope (hard limit): "
+            + "; ".join(verdict.get("violations", []))
+            + ". An approval changes who wins, never a limit; nothing was recorded."
+        )
+    if not verdict.get("passed"):
+        raise ToolError(
+            "refused: the selected proposal does not pass the safety check (limit): "
+            + "; ".join(verdict.get("violations", []))
+            + ". An approval changes who wins, never a limit; nothing was recorded."
+        )
+
+    outcome = base.get("outcome")
+    precedence = base.get("safety_precedence") or {}
+    if outcome == "CONSENSUS" and base.get("winner"):
+        overridden: dict[str, Any] = base["winner"]
+    elif outcome == "SAFETY_HOLD":
+        by = precedence.get("by")
+        overridden = next(
+            (p for p in props_norm if str(p.get("agent_id")) == str(by) and p.get("action_type") == "alert"),
+            {"agent_id": by, "action_type": "alert"},
+        )
+    else:  # SAFETY_VETO
+        overridden = {"agent_id": precedence.get("by"), "source": "veto", "proposal_id": proposal_id}
+
+    round_hash = _round_hash(props_norm, vetoes_norm)
+    override_id = secrets.token_hex(8)
+    issued_at = datetime.now(UTC)
+    expires = issued_at + timedelta(minutes=OVERRIDE_MINUTES)
+
+    record_entry: dict[str, Any] = {
+        "kind": "human_override_granted",
+        "override_id": override_id,
+        "approver_name": name,
+        "identity_verified": False,
+        "proof": proof,
+        "reason": why,
+        "round": round_hash,
+        "proposal_id": proposal_id,
+        "winner": _summary(selected),
+        "overridden": _summary(overridden),
+        "well_signals": signals,
+        "well_control": well_control,
+        "h2s_ppm": h2s,
+        "issued_at": issued_at.isoformat(),
+        "expires": expires.isoformat(),
+    }
+    try:
+        _append_audit(record_entry, "server")
+    except Exception as exc:  # noqa: BLE001 - no record means no override
+        raise ToolError(
+            f"the audit trail could not record the approval ({exc}); no override was issued."
+        ) from exc
+
+    grant = {
+        "override_id": override_id,
+        "proposals": props_norm,
+        "vetoes": vetoes_norm,
+        "round_hash": round_hash,
+        "proposal_id": proposal_id,
+        "winner": selected,
+        "overridden": overridden,
+        "approver_name": name,
+        "identity_verified": False,
+        "proof": proof,
+        "reason": why,
+        "well_signals": signals,
+        "well_control": well_control,
+        "h2s_ppm": h2s,
+        "issued_at": issued_at,
+        "expires": expires.isoformat(),
+        "used": False,
+    }
+    _ISSUED[override_id] = grant
+    return {
+        "override_id": override_id,
+        "outcome_after_use": "HUMAN_OVERRIDE",
+        "approver_name": name,
+        "identity_verified": False,
+        "proof": proof,
+        "proposal_id": proposal_id,
+        "round": round_hash,
+        "winner": _summary(selected),
+        "overridden": _summary(overridden),
+        "well_control": well_control,
+        "issued_at": issued_at.isoformat(),
+        "expires": expires.isoformat(),
+        "note": (
+            "Pass override_id to negotiate in this same server session. It works once, is bound "
+            "to this exact round, expires, and a server restart voids it."
+        ),
+    }
+
+
+def _apply_override(
+    base: dict[str, Any],
+    proposals: list[dict[str, Any]],
+    vetoes: list[dict[str, Any]] | None,
+    override_id: str,
+) -> dict[str, Any]:
+    """Redeem an approval issued by approve_safety_override on this exact round."""
+    grant = _ISSUED.get(override_id)
+    if grant is None:
+        raise ToolError(
+            f"override_id {override_id!r} was not issued by this server. An invented id, or one "
+            "from before a server restart, is refused."
+        )
+    if grant.get("used"):
+        raise ToolError(f"override {override_id} was already used; an approval works once.")
+    now = datetime.now(UTC)
+    deadline = grant["issued_at"] + timedelta(minutes=OVERRIDE_MINUTES)
+    if now >= deadline:
+        raise ToolError(
+            f"override {override_id} has expired: approvals last {OVERRIDE_MINUTES} minute(s). "
+            "Request a fresh approval; the round stands as safety resolved it."
+        )
+    try:
+        props_norm, vetoes_norm = _normalised_round(proposals, vetoes)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    if _round_hash(props_norm, vetoes_norm) != grant["round_hash"]:
+        raise ToolError(
+            "the round changed since the approval was granted: an approval is bound to the exact "
+            "proposals and vetoes it was granted for. Request a fresh approval."
+        )
+    report = verify_chain(_audit_path())
+    if not report["verified"]:
+        raise ToolError(
+            "the audit trail does not verify, so the approval cannot be used: "
+            + "; ".join(report["problems"][:3])
+        )
+    used_entry: dict[str, Any] = {
+        "kind": "human_override_used",
+        "override_id": override_id,
+        "approver_name": grant["approver_name"],
+        "identity_verified": False,
+        "proof": grant["proof"],
+        "reason": grant["reason"],
+        "round": grant["round_hash"],
+        "proposal_id": grant["proposal_id"],
+        "winner": _summary(grant["winner"]),
+        "overridden": _summary(grant["overridden"]),
+        "well_control": grant["well_control"],
+    }
+    try:
+        _append_audit(used_entry, "server")
+    except Exception as exc:  # noqa: BLE001 - use is recorded before it is honoured
+        raise ToolError(
+            f"the audit trail could not record the override use ({exc}); the approval was not applied."
+        ) from exc
+    grant["used"] = True
+    return {
+        **base,
+        "outcome": "HUMAN_OVERRIDE",
+        "winner": grant["winner"],
+        "overridden": grant["overridden"],
+        "safety_precedence": None,
+        "rationale": (
+            f"human override approved by {grant['approver_name']} (identity_verified: false): "
+            f"{grant['winner'].get('agent_id')} selected over {grant['overridden'].get('agent_id')}. "
+            "The approval changed who wins, not a limit."
+        ),
+        "override": {
+            "override_id": override_id,
+            "approver_name": grant["approver_name"],
+            "identity_verified": False,
+            "proof": grant["proof"],
+            "reason": grant["reason"],
+            "expires": grant["expires"],
+            "well_control": grant["well_control"],
+        },
     }
 
 

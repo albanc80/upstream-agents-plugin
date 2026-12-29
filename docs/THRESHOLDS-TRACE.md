@@ -106,7 +106,8 @@ open.
 | tie-break by confidence | `orchestration/priority_hierarchy.py:15-24` |
 | `window_ms` 2000 | `config.py:98` |
 | stage timeouts 500/400/600/500 | `config.py:99-103` |
-| four stages, four outcomes in the reference; this package adds SAFETY_HOLD for a tier-1 alert holding lower tiers (authored here, not transcribed) | `orchestration/negotiation_protocol.py:1-12` |
+| four stages, four outcomes in the reference; this package adds SAFETY_HOLD (a tier-1 alert holding lower tiers) and HUMAN_OVERRIDE (a recorded human approval) — authored here, not transcribed | `orchestration/negotiation_protocol.py:1-12` |
+| human_override lifetime 15 minutes, single use, bound to the round, void on restart (authored here — no reference equivalent) | `src/policies/veto-matrix.yaml` `human_override` |
 | promotion 0.85 / 50 cycles | `config.py:117` |
 | demotion 0.70 / 10 cycles | `config.py:118-119` |
 | routing thresholds 0.85 / 0.70 | `config.py:122-123` |

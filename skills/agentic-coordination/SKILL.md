@@ -38,8 +38,29 @@ and each proposal needs a distinct id. Safety precedence is enforced, not merely
 - a lower-tier veto cannot remove a safety proposal — it is recorded under `ignored_vetoes`;
 - when safety wins, `safety_precedence: {by, held_proposal_ids}` names what it is holding.
 
-Outcomes: CONSENSUS, SAFETY_VETO, SAFETY_HOLD, DEADLOCK, TIMEOUT. Total budget is 2,000 ms
-(500 publication / 400 constraint / 600 alternative / 500 consensus).
+Outcomes: CONSENSUS, SAFETY_VETO, SAFETY_HOLD, HUMAN_OVERRIDE, DEADLOCK, TIMEOUT. Total budget
+is 2,000 ms (500 publication / 400 constraint / 600 alternative / 500 consensus).
+
+## The human override — when a safety hold may be set aside
+
+A safety hold is only ever set aside by a recorded human approval, never by an agent's own
+judgement. The tool `approve_safety_override` is marked to always prompt a person and refuses
+to run unless the client sets `ADVISORY_OVERRIDE_PROOF=client_prompt`; it is not offered through
+`--call`. It takes the whole round, the proposal the person approved, their name or role, the
+reason, all four well readings and H2S. The server computes the well-control level from the
+readings, refuses any proposal that breaks a hard or soft limit (confidence floor, H2S), writes
+`human_override_granted` itself (`source: server`, `identity_verified: false`), and returns an
+`override_id` that `negotiate(override_id=...)` redeems once, for that exact round only, within
+15 minutes. Redeeming writes `human_override_used` and returns `HUMAN_OVERRIDE` with the winner
+and the safety proposal it replaced. A restart voids outstanding approvals. An approval changes
+who wins, never a limit.
+
+**Never call `approve_safety_override` on the user's behalf.** Only when the user explicitly asks
+to override a safety hold: show them the safety proposal, the optimizer's proposal, the well
+readings and the well-control level first, then make the call so the client prompts them. If the
+prompt is declined or no person answers, the safety hold stands — say so and move on. Never
+invent an approver name or reason, and never record an approval yourself through `audit_append`:
+entries whose kind starts with `human_override` are refused from callers.
 
 ## Autonomy and routing
 
@@ -58,7 +79,9 @@ alone, the answer is no.
 4. Call `negotiate` with the proposals and veto records. Show the losing proposal and why it lost.
    If the outcome is `SAFETY_HOLD` or `SAFETY_VETO`, present the safety alert or veto — never
    the optimizer's change; if it is `CONSENSUS` with a safety winner, say what it is holding
-   (`safety_precedence`).
+   (`safety_precedence`). If the user wants the lower-tier change anyway, explain that it needs
+   their explicit approval through `approve_safety_override` (prompt, name or role, reason, well
+   readings) and that the round is re-run with the returned `override_id`.
 5. Call `route_autonomy` for the routing, then state human-confirm or advisory-only — nothing here executes.
 6. Call `audit_append` with agent, tier, confidence, rejections, winner and approver.
 
