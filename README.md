@@ -233,7 +233,7 @@ pasting into Hermes, Codex or Claude, and the anti-patterns that mean a client i
 
 ```bash
 python tools/validate.py                                         # expect PASS 0 failures
-uv run --with pytest --with pyyaml -- python -m pytest tests -q   # expect 221 passed
+uv run --with pytest --with pyyaml --with "mcp>=2,<3" -- python -m pytest tests -q   # expect 221 passed
 uv run --script servers/advisory_core/main.py --selftest         # expect 5 [OK] lines
 hermes plugins validate .                                        # portable v1 accepted
 ```

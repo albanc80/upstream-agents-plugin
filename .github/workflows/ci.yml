@@ -21,7 +21,7 @@ jobs:
         run: uv run --quiet --with pyyaml -- python tools/validate.py
 
       - name: Advisory spine tests (parity with the reference implementation + behaviour)
-        run: uv run --quiet --with pytest --with pyyaml -- python -m pytest tests -q
+        run: uv run --quiet --with pytest --with pyyaml --with "mcp>=2,<3" -- python -m pytest tests -q
 
       - name: Working example — MCP end-to-end walkthrough
         run: uv run --script examples/run_walkthrough.py
