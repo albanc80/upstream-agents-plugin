@@ -100,7 +100,7 @@ human_override:
   lifetime_minutes: 15          # authored here, not an industry figure
   proof: client_prompt          # ADVISORY_OVERRIDE_PROOF; off unless the client is known to prompt a person
   changes_limits: false         # an approval changes who wins, never a limit
-  record: [human_override_granted, human_override_used]
+  record: [human_override_granted, human_override_used, human_override_declined]
 
 autonomy:
   levels: 1..5

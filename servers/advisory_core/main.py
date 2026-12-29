@@ -342,6 +342,7 @@ def list_capabilities() -> dict[str, Any]:
             "negotiate", "well_control_assess", "audit_append", "audit_trace",
             "list_calibration", "site_data_request", "site_intake",
             "ecd_assess", "quality_floor_assess", "approve_safety_override",
+            "record_override_declined",
         ],
         "formulas_available": len(FORMULAS),
         "envelope_site_validated": model.envelope_site_validated(),
@@ -1015,6 +1016,58 @@ def approve_safety_override(
             "Pass override_id to negotiate in this same server session. It works once, is bound "
             "to this exact round, expires, and a server restart voids it."
         ),
+    }
+
+
+@mcp.tool()
+def record_override_declined(
+    proposals: list[dict[str, Any]],
+    proposal_id: str,
+    reason: str,
+    vetoes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Record that a person declined, or never answered, the safety-override prompt.
+
+    A declined prompt is blocked by the client before approve_safety_override is ever called,
+    so the server cannot observe it; this records the agent's report of it. A decline grants
+    nothing: no override id is issued and the safety hold stands. The record is written by the
+    server with prompt_observed: false and origin: agent_relay, because it rests on the
+    agent's report — a falsely reported decline only strengthens the hold.
+    """
+    why = str(reason or "").strip()
+    if not why:
+        raise ToolError("reason is required: say that the prompt was declined or unanswered.")
+    try:
+        props_norm, vetoes_norm = _normalised_round(proposals, vetoes)
+        base = model.negotiate(proposals, vetoes)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    held_ids = list((base.get("safety_precedence") or {}).get("held_proposal_ids") or [])
+    if proposal_id not in held_ids:
+        raise ToolError(
+            f"refused: proposal {proposal_id!r} is not one that safety holds in this round "
+            f"(held: {held_ids or 'none'}); there is no safety hold here to decline."
+        )
+    round_hash = _round_hash(props_norm, vetoes_norm)
+    entry: dict[str, Any] = {
+        "kind": "human_override_declined",
+        "proposal_id": proposal_id,
+        "reason": why,
+        "round": round_hash,
+        "origin": "agent_relay",
+        "prompt_observed": False,
+    }
+    try:
+        _append_audit(entry, "server")
+    except Exception as exc:  # noqa: BLE001
+        raise ToolError(f"the audit trail could not record the decline ({exc}).") from exc
+    return {
+        "recorded": True,
+        "kind": "human_override_declined",
+        "proposal_id": proposal_id,
+        "round": round_hash,
+        "prompt_observed": False,
+        "note": "Nothing was granted: the safety hold stands and the round is unchanged.",
     }
 
 

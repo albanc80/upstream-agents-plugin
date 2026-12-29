@@ -332,3 +332,33 @@ def test_c20_an_override_never_changes_a_limit(approve):
     after = model.check_envelope(dict(out["winner"]["parameters"]), confidence=out["winner"]["confidence"])
     assert before["passed"] == after["passed"] is True
     assert model.safety_limits()["equipment"]["max_wob_klbs"] == 40.0
+
+
+def test_c21_a_declined_prompt_is_recorded_and_grants_nothing():
+    """The client blocks the call on decline, so the agent reports it through this tool."""
+    before = len(main._ISSUED)
+    res = main.record_override_declined(_round(), "o", "supervisor declined at the prompt")
+    assert res["recorded"] is True and res["prompt_observed"] is False
+    declined = [e for e in main.audit_trace(20)["entries"]
+                if e["entry"].get("kind") == "human_override_declined"]
+    assert len(declined) == 1
+    rec = declined[0]
+    assert rec["source"] == "server"
+    assert rec["entry"]["proposal_id"] == "o"
+    assert rec["entry"]["prompt_observed"] is False
+    assert rec["entry"]["origin"] == "agent_relay"
+    assert rec["entry"]["round"] and rec["entry"]["reason"]
+    assert len(main._ISSUED) == before, "a decline must grant nothing"
+    out = main.negotiate(_round())
+    assert out["outcome"] == "CONSENSUS" and out["winner"]["agent_id"] == PWD
+
+
+def test_c22_a_decline_needs_a_safety_hold_and_a_reason():
+    with pytest.raises(ToolError, match="not one that safety"):
+        main.record_override_declined([_round()[1]], "o", "declined")
+    with pytest.raises(ToolError, match="reason"):
+        main.record_override_declined(_round(), "o", "  ")
+
+
+def test_c23_the_decline_tool_is_not_offered_through_the_shell():
+    assert "record_override_declined" not in main._CLI_TOOLS

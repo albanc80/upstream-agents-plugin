@@ -5,7 +5,7 @@ What this package refuses to do, and why. These are non-goals, not configuration
 ## No actuation
 
 No tool writes a setpoint, commands a BOP or choke, or executes an approved recommendation. The
-advisory server has seventeen tools and none of them has that capability. `route_autonomy` can
+advisory server has eighteen tools and none of them has that capability. `route_autonomy` can
 return `auto_execute` because the engine would, and it then says plainly that this pack never executes.
 
 ## No safety verdict from prose
@@ -67,6 +67,10 @@ not enforced by the server yet.
 - **The audit chain shows edits, not a full rewrite.** Recomputed hashes and broken links are
   detected; removing the newest entries leaves a valid prefix, which needs an anchor outside the
   file to catch.
+- **A declined prompt is recorded by the agent, not by the server.** When a person declines, the
+  client blocks the call and the server never sees it. `record_override_declined` writes a
+  `human_override_declined` record on the agent's report, marked `prompt_observed: false` and
+  `origin: agent_relay`. It grants nothing — a falsely reported decline only strengthens the hold.
 
 ## Known model gaps
 

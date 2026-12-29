@@ -58,7 +58,10 @@ who wins, never a limit.
 **Never call `approve_safety_override` on the user's behalf.** Only when the user explicitly asks
 to override a safety hold: show them the safety proposal, the optimizer's proposal, the well
 readings and the well-control level first, then make the call so the client prompts them. If the
-prompt is declined or no person answers, the safety hold stands — say so and move on. Never
+prompt is declined or no person answers, the safety hold stands — and record it: call
+`record_override_declined` with the same round, the proposal id and the reason (or "no answer
+at the prompt"). The server never sees a declined prompt itself, so that record is the agent's
+report of it, marked `prompt_observed: false`; then tell the user the safety hold stands. Never
 invent an approver name or reason, and never record an approval yourself through `audit_append`:
 entries whose kind starts with `human_override` are refused from callers.
 
