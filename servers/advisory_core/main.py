@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import math
 import os
 import sys
 from datetime import UTC, datetime
@@ -296,9 +297,10 @@ def site_data_request() -> dict[str, Any]:
     return {
         "how_to_answer": (
             "Ask the user the missing_blocking questions in one batch, plainly and with units, "
-            "then call site_intake(answers={item_id: value}). Report what is recorded and what is "
-            "still a default."
+            "then call site_intake(answers={item_id: value}, well=<well name>). Report what is "
+            "recorded and what is still a default."
         ),
+        "well": ready["well"],
         "items": ready["items"],
         "per_call_inputs": ready["per_call_inputs"],
         "answered": ready["answered"],
@@ -319,9 +321,11 @@ def site_intake(answers: dict[str, Any] | None = None, well: str | None = None) 
 
     Call with no arguments to read readiness. Pass {item_id: value} - ids exactly as returned by
     site_data_request, numbers inside their accepted ranges - to record answers. Any unknown id,
-    out-of-range number, value off the choice list or inverted mud-weight window refuses the
-    whole submission and writes nothing. Each recorded answer replaces the packaged default it
-    names, and every tool response then discloses it in site_overrides_in_force.
+    non-finite or out-of-range number, value off the choice list or inverted mud-weight window
+    refuses the whole submission and writes nothing. Answers are kept per well: pass the well
+    name with the answers and a different well never inherits them; the result names the well it
+    describes. Each recorded answer replaces the packaged default it names, and every tool
+    response then discloses it in site_overrides_in_force.
     """
     try:
         if answers is None:
@@ -389,6 +393,12 @@ def compute(formula: str, arguments: dict[str, float]) -> dict[str, Any]:
         clean = {k: float(v) for k, v in (arguments or {}).items()}
     except (TypeError, ValueError) as exc:
         raise ToolError(f"{formula}: arguments must be a mapping of numbers ({exc})") from exc
+    non_finite = sorted(k for k, v in clean.items() if not math.isfinite(v))
+    if non_finite:
+        raise ToolError(
+            f"{formula}: argument(s) {', '.join(non_finite)} are not finite numbers; a value that "
+            "cannot be compared is refused rather than turned into a plausible result"
+        )
     try:
         result = fn(**clean)
     except TypeError as exc:
@@ -453,19 +463,24 @@ def check_safety_envelope(
 ) -> dict[str, Any]:
     """Run the pre-execution safety gate on a proposed parameter change.
 
-    Returns passed, the specific violations, and hard_violation (the ask itself was
-    physically unsafe). Alerts and advisories only face the H2S regulatory check, because
-    they must always reach a human.
+    Returns passed, the specific violations, parameters_checked and hard_violation (the ask
+    itself was physically unsafe). action_type is one of parameter_change, alert, advisory,
+    compared exactly — anything else is refused. Alerts and advisories only face the H2S
+    regulatory check, because they must always reach a human; they return
+    parameters_checked false with every parameter they name under unverified_parameters.
     """
-    return _calibrated(model.check_envelope(
-        parameters,
-        action_type=action_type,
-        confidence=confidence,
-        kick_probability=kick_probability,
-        h2s_ppm=h2s_ppm,
-        rig_ecd_ppg=rig_ecd_ppg,
-        quality=quality,
-    ))
+    try:
+        return _calibrated(model.check_envelope(
+            parameters,
+            action_type=action_type,
+            confidence=confidence,
+            kick_probability=kick_probability,
+            h2s_ppm=h2s_ppm,
+            rig_ecd_ppg=rig_ecd_ppg,
+            quality=quality,
+        ))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
 
 
 @mcp.tool()
@@ -491,8 +506,11 @@ def negotiate(
     """Resolve conflicting proposals through the four-step negotiation.
 
     Proposals: agent_id, priority_tier, confidence, action_type, parameters. Vetoes:
-    by_agent, priority_tier, target_proposal_id, reason, suggested_parameters. Returns the
-    winner, every rejection, generated alternatives and the outcome.
+    by_agent, priority_tier, target_proposal_id, reason, suggested_parameters. The tier is
+    read from each agent's contract (a claimed tier that differs is refused, a missing one is
+    filled in), and only the veto holders in veto-matrix.yaml may veto. Returns the winner,
+    every rejection, generated alternatives, safety_precedence and the outcome: CONSENSUS,
+    SAFETY_VETO, SAFETY_HOLD, DEADLOCK or TIMEOUT.
     """
     try:
         return _calibrated(model.negotiate(proposals, vetoes, window_ms=window_ms, elapsed_ms=elapsed_ms))

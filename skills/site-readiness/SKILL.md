@@ -21,8 +21,10 @@ Nothing here is a live feed. It is static well-programme or policy data the oper
    accepted range, and what each answer changes. Do not ask one at a time, and do not ask for
    anything the catalogue does not request.
 4. Record exactly what the user gave, keyed by item id: `site_intake(answers={...}, well=...)`.
-   It refuses an unknown id, an out-of-range number, a value off the choice list or an inverted
-   window, and writes nothing on refusal — relay the refusal and ask again.
+   It refuses an unknown id, a non-finite or out-of-range number, a value off the choice list or
+   an inverted window, and writes nothing on refusal — relay the refusal and ask again. Always
+   pass the well name: answers are kept per well, a well never inherits another well's answers,
+   and the result names the well it describes. Repeating the same well adds to its answers.
 5. Report what is now in force (`overrides_in_force`) and what is still a default
    (`defaults_in_use`). Those remaining defaults keep standing in, and every answer names them.
 
@@ -50,3 +52,5 @@ the question and ask for them alongside the well data.
 - Never invent a value to fill a gap, and never present a default as a site value.
 - Never ask for live rig access or a historian feed; if the user offers one, say the pack is
   advisory-only and needs only the static data above.
+- Never carry one well's answers to another well: if the questions come back open, the well is
+  new to the pack — ask again.

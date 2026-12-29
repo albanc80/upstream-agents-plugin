@@ -64,6 +64,24 @@ _ALERT_NAMES = {
 }
 
 
+def _finite(name: str, value: Any) -> float:
+    """A reading, limit or argument must be a finite number.
+
+    NaN compares false against every bound, so a not-a-number value silently switches a limit
+    off. Refusing it is the only safe reading of a value that cannot be compared at all.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} {value!r} is not a finite number") from None
+    if not math.isfinite(number):
+        raise ValueError(
+            f"{name} {value!r} is not a finite number: it cannot be compared against a limit, "
+            "so no verdict is produced"
+        )
+    return number
+
+
 def plugin_root() -> Path:
     """Resolve the package root. Clients set PLUGIN_ROOT; the file layout is the fallback."""
     env = os.environ.get("PLUGIN_ROOT")
@@ -87,6 +105,41 @@ def agent_ids() -> frozenset[str]:
         data = _load(f"src/agents/{path.name}") or {}
         found.add(str(data.get("id") or data.get("name") or path.stem))
     return frozenset(found)
+
+
+def agent_contract(agent_id: str) -> dict[str, Any]:
+    """The packaged contract for one agent, or {} when there is none."""
+    return _load(f"src/agents/{agent_id}.yaml") or {}
+
+
+def agent_tier(agent_id: str) -> int:
+    """The tier the agent's own contract declares.
+
+    The contract is the only authority for a tier: a tier a caller sends with a proposal or a
+    veto is a claim, and trusting it is how an optimizer claimed tier 1 and beat a safety agent.
+    """
+    tier = agent_contract(agent_id).get("tier")
+    if tier is None:
+        raise ValueError(f"no tier is declared in the contract for agent {agent_id!r}")
+    tier = int(tier)
+    if not 1 <= tier <= 4:
+        raise ValueError(
+            f"contract tier {tier} for {agent_id} is outside 1..4 (1 = safety, 4 = optimisation)"
+        )
+    return tier
+
+
+def veto_holders() -> frozenset[str]:
+    """Agents allowed to veto: only the veto_holders the veto matrix declares."""
+    holders: set[str] = set()
+    for row in tier_table().values():
+        holders.update(str(agent) for agent in row.get("veto_holders", []))
+    return frozenset(holders)
+
+
+# Action types the server accepts, compared exactly: no trimming, no case folding. Anything
+# else — a misspelling, a setpoint change — is refused rather than read as an alert.
+ACCEPTED_ACTION_TYPES = ("parameter_change", "alert", "advisory")
 
 
 # --- Site data: what the operator supplies, and where it replaces a default ----------------
@@ -135,8 +188,8 @@ def site_data_path() -> Path:
     return site_data_dir() / "site-data.yaml"
 
 
-def site_answers() -> dict[str, dict[str, Any]]:
-    """Stored answers: {item_id: {"value": ..., "answered_at": ...}}."""
+def _load_site_document() -> dict[str, Any]:
+    """The stored site-data document, or {} when it is absent or unreadable."""
     path = site_data_path()
     if not path.exists():
         return {}
@@ -144,11 +197,45 @@ def site_answers() -> dict[str, dict[str, Any]]:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except Exception:  # noqa: BLE001 - a corrupt file must not take the gates down with it
         return {}
-    answers = data.get("answers")
-    return dict(answers) if isinstance(answers, dict) else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _site_wells() -> tuple[str | None, dict[str | None, dict[str, dict[str, Any]]]]:
+    """(active well, {well: answers}) from the stored document.
+
+    Answers are kept per well: a well never uses answers recorded for another well, and naming
+    a second well leaves the first well's answers intact. A file written by an earlier version
+    (top-level ``well`` + ``answers``) is read as that one well's answer set.
+    """
+    doc = _load_site_document()
+    wells: dict[str | None, dict[str, dict[str, Any]]] = {}
+    if isinstance(doc.get("wells"), list):
+        for block in doc["wells"]:
+            if isinstance(block, dict) and isinstance(block.get("answers"), dict):
+                name = block.get("well")
+                wells[str(name) if name is not None else None] = dict(block["answers"])
+    elif isinstance(doc.get("answers"), dict):
+        legacy_well = doc.get("well")
+        wells[str(legacy_well) if legacy_well is not None else None] = dict(doc["answers"])
+    stored_active = doc.get("active_well", doc.get("well"))
+    return (str(stored_active) if stored_active is not None else None), wells
+
+
+def active_well() -> str | None:
+    """The well the stored answers describe, or None when none was named."""
+    return _site_wells()[0]
+
+
+def site_answers() -> dict[str, dict[str, Any]]:
+    """Stored answers for the active well: {item_id: {"value": ..., "answered_at": ...}}."""
+    active, wells = _site_wells()
+    return dict(wells.get(active, {}))
 
 
 def _in_range(item: dict[str, Any], number: float) -> bool:
+    # NaN compares false against every bound, so a not-a-number value would count as in range.
+    if not math.isfinite(number):
+        return False
     lo, hi = (item.get("range") or [None, None])[:2]
     if lo is not None and number < float(lo):
         return False
@@ -174,6 +261,9 @@ def _effective_overrides() -> dict[str, dict[str, Any]]:
         try:
             number = float(value)
         except (TypeError, ValueError):
+            continue
+        if not math.isfinite(number):
+            # A not-a-number limit already in the file is ignored: the packaged default stands.
             continue
         if not _in_range(item, number):
             continue
@@ -279,6 +369,7 @@ def site_readiness() -> dict[str, Any]:
     missing_blocking = [i["id"] for i in items if i.get("priority") == "blocking" and i["id"] not in answers]
     missing_other = [i["id"] for i in items if i.get("priority") != "blocking" and i["id"] not in answers]
     return {
+        "well": active_well(),
         "items": items,
         "per_call_inputs": per_call_inputs(),
         "answered": {k: (v.get("value") if isinstance(v, dict) else v) for k, v in sorted(answers.items())},
@@ -293,11 +384,15 @@ def site_readiness() -> dict[str, Any]:
 
 
 def submit_site_answers(answers: dict[str, Any], *, well: str | None = None) -> dict[str, Any]:
-    """Validate and store site answers. Raises ValueError on any invalid input, writing nothing.
+    """Validate and store site answers for one well. Raises ValueError, writing nothing.
 
-    Validation is all-or-nothing: an unknown id, an out-of-range number, a value off the choice
-    list, or an inverted mud-weight window refuses the whole submission. A partial write would
-    leave the operator believing the first half landed.
+    Validation is all-or-nothing: an unknown id, a non-finite number, an out-of-range number, a
+    value off the choice list, or an inverted mud-weight window refuses the whole submission. A
+    partial write would leave the operator believing the first half landed.
+
+    Answers are kept per well: naming a different well starts that well's own answer set and
+    leaves the earlier well's answers intact, so one well never inherits another well's limits.
+    Naming no well keeps the active well when one is already recorded.
     """
     if not isinstance(answers, dict) or not answers:
         raise ValueError("answers must be a non-empty object of {item_id: value}")
@@ -309,10 +404,7 @@ def submit_site_answers(answers: dict[str, Any], *, well: str | None = None) -> 
         if item is None:
             raise ValueError(f"unknown request id {item_id!r}; known ids: {', '.join(known)}")
         if item.get("kind") in ("policy_override", "numeric"):
-            try:
-                number = float(raw)
-            except (TypeError, ValueError):
-                raise ValueError(f"{item_id} must be a number in {item.get('unit')}, got {raw!r}")
+            number = _finite(str(item_id), raw)
             if not _in_range(item, number):
                 raise ValueError(f"{item_id}={number} is outside the accepted range {item.get('range')} {item.get('unit')}")
             accepted[item_id] = number
@@ -323,33 +415,36 @@ def submit_site_answers(answers: dict[str, Any], *, well: str | None = None) -> 
                 raise ValueError(f"{item_id} must be one of {options}, got {choice!r}")
             accepted[item_id] = choice
 
-    # The window is a pair: check it against what is already stored, not just this submission.
-    stored = site_answers()
+    # The window is a pair: check it against what is already stored for THIS well, not another.
+    active, wells = _site_wells()
+    requested_well = well.strip() if isinstance(well, str) and well.strip() else None
+    target = requested_well if requested_well is not None else active
+    stored = wells.get(target, {})
     merged_values = {k: (v.get("value") if isinstance(v, dict) else v) for k, v in stored.items()}
     merged_values.update(accepted)
     lo = merged_values.get("mud_weight_window_min_ppg")
     hi = merged_values.get("mud_weight_window_max_ppg")
-    if lo is not None and hi is not None and float(lo) >= float(hi):
-        raise ValueError(
-            f"mud_weight_window_min_ppg ({lo}) must be below mud_weight_window_max_ppg ({hi})"
-        )
+    if lo is not None and hi is not None:
+        lo_f, hi_f = float(lo), float(hi)
+        if math.isfinite(lo_f) and math.isfinite(hi_f) and lo_f >= hi_f:
+            raise ValueError(
+                f"mud_weight_window_min_ppg ({lo}) must be below mud_weight_window_max_ppg ({hi})"
+            )
 
     merged = dict(stored)
     now = datetime.now(UTC).isoformat(timespec="seconds")
     for item_id, value in accepted.items():
         merged[item_id] = {"value": value, "answered_at": now, "source": "operator-supplied"}
+    wells[target] = merged
     path = site_data_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    previous_well = None
-    if path.exists():
-        try:
-            previous_well = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("well")
-        except Exception:  # noqa: BLE001
-            previous_well = None
     document: dict[str, Any] = {
-        "schema": "upstream-agents-plugin/site-data/v1",
-        "well": well or previous_well,
-        "answers": merged,
+        "schema": "upstream-agents-plugin/site-data/v2",
+        "active_well": target,
+        "wells": [
+            {"well": name, "answers": block}
+            for name, block in sorted(wells.items(), key=lambda kv: (kv[0] is None, str(kv[0])))
+        ],
     }
     path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
     return {
@@ -413,6 +508,12 @@ def score_sample(
     spec = CHANNEL_SPECS.get(channel)
     if spec is None:
         raise ValueError(f"unknown channel {channel!r}; call list_channels()")
+    value = _finite("value", value)
+    history = [_finite("history value", entry) for entry in (history or [])]
+    if redundant_values is not None:
+        redundant_values = [_finite("redundant value", entry) for entry in redundant_values]
+    window_seconds = _finite("window_seconds", window_seconds)
+    publish_interval_s = _finite("publish_interval_s", publish_interval_s)
 
     floors = safety_limits().get("probabilistic", {})
     act_floor = float(floors.get("min_data_quality_to_act", 0.95))
@@ -537,6 +638,26 @@ def check_envelope(
     Returns passed / violations / hard_violation. ``hard_violation`` means the ask itself was
     physically unsafe (equipment limits, mud-weight window, DLS) — not merely unproven.
     """
+    # The action type is a closed set, compared exactly. A value that is not on it — a
+    # misspelling, an unknown verb, a case variant — is refused; reading it as "not a parameter
+    # change" is how a 300 klbs ask passed as an alert without meeting a single equipment limit.
+    if action_type not in ACCEPTED_ACTION_TYPES:
+        raise ValueError(
+            f"action_type {action_type!r} is not accepted: only "
+            + ", ".join(ACCEPTED_ACTION_TYPES)
+            + " are allowed, compared exactly (no trimming or case change)."
+        )
+
+    # A not-a-number reading or limit compares false against every bound, so it would pass a
+    # gate it never actually met. Every numeric input is checked before any comparison runs.
+    parameters = {str(name): _finite(str(name), value) for name, value in parameters.items()}
+    confidence = _finite("confidence", confidence)
+    kick_probability = _finite("kick_probability", kick_probability)
+    h2s_ppm = _finite("h2s_ppm", h2s_ppm)
+    if rig_ecd_ppg is not None:
+        rig_ecd_ppg = _finite("rig_ecd_ppg", rig_ecd_ppg)
+    quality = {str(k): _finite(f"quality[{k}]", v) for k, v in (quality or {}).items()}
+
     limits = safety_limits()
     equipment = limits.get("equipment", {})
     mww = limits.get("mud_weight_window", {})
@@ -544,6 +665,7 @@ def check_envelope(
     regulatory = limits.get("regulatory", {})
     prob = limits.get("probabilistic", {})
     quality = quality or {}
+    supplied_names = [str(name) for name in parameters]
 
     # Normalise every proposed parameter name before any limit is compared, and keep track of what
     # could not be resolved: an unevaluable control parameter must not be certified as safe.
@@ -566,13 +688,16 @@ def check_envelope(
     if h2s_ppm >= h2s_alarm:
         violations.append(f"H2S {h2s_ppm:.1f} ppm >= alarm {h2s_alarm:.1f} ppm")
 
-    # Alerts and advisories must always reach a human: only the regulatory gate applies.
-    if action_type != "parameter_change":
+    # Alerts and advisories must always reach a human: only the regulatory gate applies. They
+    # are never certified safe for the parameters they carry, so every parameter they name
+    # stays unverified and the result says plainly that no parameter was checked.
+    if action_type in ("alert", "advisory"):
         return {
             "passed": not violations,
             "violations": violations,
             "hard_violation": False,
-            "unverified_parameters": unverified,
+            "parameters_checked": False,
+            "unverified_parameters": supplied_names,
             "defaults_in_use": defaults_in_use(),
             "site_validated": envelope_site_validated(),
         }
@@ -648,6 +773,7 @@ def check_envelope(
         "passed": not violations,
         "violations": violations,
         "hard_violation": hard,
+        "parameters_checked": True,
         "unverified_parameters": unverified,
         "defaults_in_use": defaults_in_use(),
         "site_validated": envelope_site_validated(),
@@ -660,11 +786,12 @@ def check_envelope(
 def route(level: int, confidence: float) -> dict[str, Any]:
     """Combine autonomy level with confidence. Mirrors the reference implementation's route(), except that this
     package exposes no execution path at all — the routing is reported, never applied."""
+    level = _finite("level", level)
+    confidence = _finite("confidence", confidence)
     if not 1 <= int(level) <= 5:
         raise ValueError(f"autonomy level must be 1..5; got {level}")
-    if not 0.0 <= float(confidence) <= 1.0:
+    if not 0.0 <= confidence <= 1.0:
         raise ValueError(f"confidence must be 0..1; got {confidence}")
-
     th = routing_thresholds()
     auto = float(th.get("auto_execute", 0.85))
     confirm = float(th.get("human_confirm", 0.70))
@@ -710,7 +837,13 @@ def negotiate(
 
     Steps: publication (parameter changes contend) -> constraint evaluation (vetoes) ->
     alternative generation (a veto carrying safer parameters re-enters) -> consensus by tier
-    then confidence. Outcomes: CONSENSUS, SAFETY_VETO, DEADLOCK, TIMEOUT.
+    then confidence. Outcomes: CONSENSUS, SAFETY_VETO, SAFETY_HOLD, DEADLOCK, TIMEOUT.
+
+    Safety precedence is enforced, not claimed: the tier is read from each agent's contract (a
+    claimed tier that differs is refused, a missing one is filled in); only the veto holders
+    named in veto-matrix.yaml may veto; a tier-1 veto freezes every parameter change in the
+    round; a tier-1 alert holds every lower-tier parameter change; and a lower-tier veto cannot
+    remove a safety proposal.
     """
     vetoes = vetoes or []
 
@@ -727,21 +860,78 @@ def negotiate(
                 "proposal claims can be checked against the contract that declares it."
             )
 
-    # Tier and confidence are ordinal: a tier outside 1..4 or a confidence outside 0..1 does not
-    # mean "unusual", it means the caller and the contract disagree about the scale.
-    for label, item in [("proposal", p) for p in proposals] + [("veto", v) for v in vetoes]:
-        tier = int(item.get("priority_tier", 4))
-        if not 1 <= tier <= 4:
+    # The tier comes from the agent's own contract, never from the caller. A claimed tier that
+    # differs is refused, and a missing one is filled in from the contract.
+    def _with_contract_tier(label: str, item: dict[str, Any], agent_key: str) -> dict[str, Any]:
+        agent = str(item.get(agent_key, ""))
+        contract_tier = agent_tier(agent)
+        raw = item.get("priority_tier")
+        if raw is not None:
+            try:
+                claimed = int(raw)
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"{label} priority_tier {raw!r} for {agent} is not an integer"
+                ) from None
+            if claimed != contract_tier:
+                raise ValueError(
+                    f"{label} priority_tier {claimed} does not match the contract for {agent}, "
+                    f"which declares tier {contract_tier}. A proposal or a veto cannot claim a "
+                    "tier its own contract does not give it."
+                )
+        normalised = dict(item)
+        normalised["priority_tier"] = contract_tier
+        return normalised
+
+    proposals = [_with_contract_tier("proposal", p, "agent_id") for p in proposals]
+    vetoes = [_with_contract_tier("veto", v, "by_agent") for v in vetoes]
+
+    # Only the veto holders named in veto-matrix.yaml may veto: tier rank and veto power are
+    # separate, and an agent without veto power cannot reject another agent's proposal.
+    holders = veto_holders()
+    non_holders = sorted(
+        {str(v.get("by_agent")) for v in vetoes if str(v.get("by_agent")) not in holders}
+    )
+    if non_holders:
+        raise ValueError(
+            "veto refused: " + ", ".join(non_holders) + " holds no veto power in "
+            "veto-matrix.yaml (veto holders: " + ", ".join(sorted(holders)) + ")."
+        )
+
+    # Action types are a closed set, compared exactly, and this applies to every proposal in the
+    # round: a misspelt safety action must not silently drop out of the arbitration.
+    for p in proposals:
+        action = p.get("action_type", "parameter_change")
+        if action not in ACCEPTED_ACTION_TYPES:
             raise ValueError(
-                f"{label} priority_tier {tier} is outside 1..4 (1 = safety, 4 = optimisation)"
+                f"proposal {p.get('proposal_id', '?')!r} action_type {action!r} is not accepted: "
+                "only " + ", ".join(ACCEPTED_ACTION_TYPES) + " are allowed, compared exactly."
             )
+
+    # Two proposals with the same id silently collapse into one in the id map, so the round
+    # arbitrates whichever arrived last. Refuse rather than let one replace the other.
+    ids = [str(p.get("proposal_id", f"p{i}")) for i, p in enumerate(proposals)]
+    duplicates = sorted({pid for pid in ids if ids.count(pid) > 1})
+    if duplicates:
+        raise ValueError(
+            "duplicate proposal_id(s): " + ", ".join(duplicates)
+            + " — every proposal needs a distinct id, or one silently replaces the other."
+        )
+
+    # Confidence is ordinal: a value outside 0..1 does not mean "unusual", it means the caller
+    # and the contract disagree about the scale.
+    for label, item in [("proposal", p) for p in proposals] + [("veto", v) for v in vetoes]:
         confidence = float(item.get("confidence", 0.0))
         if not 0.0 <= confidence <= 1.0:
             raise ValueError(f"{label} confidence {confidence} is outside 0..1")
 
     contenders = [p for p in proposals if p.get("action_type", "parameter_change") == "parameter_change"]
 
-    by_id = {p.get("proposal_id", f"p{i}"): p for i, p in enumerate(contenders)}
+    by_id = {
+        pid: p
+        for pid, p in zip(ids, proposals)
+        if p.get("action_type", "parameter_change") == "parameter_change"
+    }
 
     # A veto aimed at an id that does not exist is silently dropped, and the proposal it was meant
     # to block then wins unopposed. Refuse instead of certifying that consensus.
@@ -757,72 +947,129 @@ def negotiate(
             "proposal it targets would win, so the round is refused rather than resolved."
         )
     rejections: list[dict[str, Any]] = []
-    safety_veto = False
+    ignored_vetoes: list[dict[str, Any]] = []
+    # A tier-1 veto holder (well control) freezes every parameter change in the round — its own
+    # contract says so: every other agent's PARAMETER_CHANGE proposal is rejected and the round
+    # resolves to SAFETY_VETO.
+    vetoing_safety = [v for v in vetoes if agent_tier(str(v.get("by_agent", ""))) == 1]
+    safety_veto = bool(vetoing_safety)
 
-    def _apply(target_id: str, params: dict[str, float]) -> list[dict[str, Any]]:
-        nonlocal safety_veto
+    # Step 2: constraint evaluation. A lower-tier veto cannot remove a safety (tier-1) proposal:
+    # safety holds, and the veto is recorded as ignored rather than applied.
+    surviving: list[tuple[str, dict[str, Any]]] = []
+    for pid, p in by_id.items():
         hits = []
         for v in vetoes:
-            if v.get("target_proposal_id") != target_id:
+            if v.get("target_proposal_id") != pid:
+                continue
+            if int(p.get("priority_tier", 4)) == 1 and agent_tier(str(v.get("by_agent"))) > 1:
+                ignored_vetoes.append({
+                    "proposal_id": pid,
+                    "by_agent": v.get("by_agent"),
+                    "reason": v.get("reason", ""),
+                    "ignored_because": "a lower-tier veto cannot remove a safety proposal",
+                })
                 continue
             hits.append(v)
-            if int(v.get("priority_tier", 0)) == 1:
-                safety_veto = True
             rejections.append({
-                "proposal_id": target_id,
+                "proposal_id": pid,
                 "by_agent": v.get("by_agent"),
                 "reason": v.get("reason", ""),
                 "source": f"veto:{v.get('by_agent')}",
             })
-        return hits
-
-    surviving: list[dict[str, Any]] = []
-    for pid, p in by_id.items():
-        hits = _apply(pid, p.get("parameters", {}))
         if not hits:
-            surviving.append(p)
+            surviving.append((pid, p))
 
-    # Step 3: a veto that carries safer parameters re-enters as an alternative.
+    if safety_veto:
+        # Freeze the whole round: the proposal the veto named already has its rejection, and
+        # every other contender gets one too, so nothing survives a safety veto.
+        vetoer = vetoing_safety[0]
+        rejected = {r["proposal_id"] for r in rejections}
+        for pid in by_id:
+            if pid not in rejected:
+                rejections.append({
+                    "proposal_id": pid,
+                    "by_agent": vetoer.get("by_agent"),
+                    "reason": vetoer.get("reason") or "safety veto freezes every parameter change",
+                    "source": f"veto:{vetoer.get('by_agent')}",
+                })
+        surviving = []
+
+    # Step 3: a veto that carries safer parameters re-enters as an alternative. A safety veto
+    # freezes everything, so nothing re-enters there.
     alternatives: list[dict[str, Any]] = []
-    for v in vetoes:
-        suggested = v.get("suggested_parameters")
-        if not suggested:
-            continue
-        candidate = {
-            "proposal_id": f"alt-{v.get('target_proposal_id')}",
-            "agent_id": v.get("by_agent"),
-            "priority_tier": int(v.get("priority_tier", 4)),
-            "confidence": 0.9,
-            "action_type": "parameter_change",
-            "parameters": suggested,
-            "rationale": f"Alternative to {v.get('target_proposal_id')}: {v.get('reason', '')}",
-            "_alternative": True,
-        }
-        if any(x.get("target_proposal_id") == candidate["proposal_id"] for x in vetoes):
-            continue
-        alternatives.append(candidate)
-    surviving.extend(alternatives)
+    if not safety_veto:
+        for v in vetoes:
+            suggested = v.get("suggested_parameters")
+            if not suggested:
+                continue
+            candidate = {
+                "proposal_id": f"alt-{v.get('target_proposal_id')}",
+                "agent_id": v.get("by_agent"),
+                "priority_tier": int(v.get("priority_tier", 4)),
+                "confidence": 0.9,
+                "action_type": "parameter_change",
+                "parameters": suggested,
+                "rationale": f"Alternative to {v.get('target_proposal_id')}: {v.get('reason', '')}",
+                "_alternative": True,
+            }
+            if any(x.get("target_proposal_id") == candidate["proposal_id"] for x in vetoes):
+                continue
+            alternatives.append(candidate)
+    surviving.extend((str(a["proposal_id"]), a) for a in alternatives)
 
-    winner = min(
-        surviving, key=lambda p: (int(p.get("priority_tier", 4)), -float(p.get("confidence", 0.0)))
+    # A tier-1 alert does not compete for the parameter slot, but it holds every lower-tier
+    # parameter change: the slot is not handed to an optimizer while a safety alert is open.
+    safety_alerts = [
+        p for p in proposals
+        if p.get("action_type") == "alert" and int(p.get("priority_tier", 4)) == 1
+    ]
+    held_lower_tiers = [
+        pid for pid, p in surviving if int(p.get("priority_tier", 4)) > 1
+    ]
+
+    winner_pair = min(
+        surviving,
+        key=lambda pair: (int(pair[1].get("priority_tier", 4)), -float(pair[1].get("confidence", 0.0))),
     ) if surviving else None
+    winner = winner_pair[1] if winner_pair else None
+    safety_precedence: dict[str, Any] | None = None
 
     if elapsed_ms >= window_ms:
         outcome = "TIMEOUT"
         winner = None
         rationale = f"Negotiation exceeded the {window_ms:.0f} ms window."
+    elif safety_veto:
+        outcome = "SAFETY_VETO"
+        winner = None
+        rationale = "Tier-1 safety veto: all parameter changes frozen."
+        safety_precedence = {
+            "by": vetoing_safety[0].get("by_agent"),
+            "held_proposal_ids": list(by_id),
+        }
+    elif winner is not None and safety_alerts and int(winner.get("priority_tier", 4)) > 1:
+        alert = safety_alerts[0]
+        outcome = "SAFETY_HOLD"
+        winner = None
+        rationale = (
+            f"{alert.get('agent_id')} raised a tier-1 alert: lower-tier parameter changes are "
+            "held until the alert clears."
+        )
+        safety_precedence = {"by": alert.get("agent_id"), "held_proposal_ids": held_lower_tiers}
     elif winner is not None:
         outcome = "CONSENSUS"
         rationale = (
             f"{winner.get('agent_id')} won at tier {int(winner.get('priority_tier', 4))} "
             f"(confidence {float(winner.get('confidence', 0.0)):.2f})."
         )
+        if int(winner.get("priority_tier", 4)) == 1 and held_lower_tiers:
+            safety_precedence = {
+                "by": winner.get("agent_id"),
+                "held_proposal_ids": held_lower_tiers,
+            }
     elif not contenders:
         outcome = "CONSENSUS"
         rationale = "No contenders."
-    elif safety_veto:
-        outcome = "SAFETY_VETO"
-        rationale = "Tier-1 safety veto: all parameter changes frozen."
     else:
         outcome = "DEADLOCK"
         rationale = "All contenders rejected; no alternative survived."
@@ -850,6 +1097,8 @@ def negotiate(
         "alternatives": [{k: v for k, v in a.items() if k != "_alternative"} for a in alternatives],
         "contenders": len(contenders),
         "window_ms": window_ms,
+        "safety_precedence": safety_precedence,
+        "ignored_vetoes": ignored_vetoes,
     }
 
 
@@ -875,6 +1124,18 @@ def well_control_assess(
     An empty payload is refused rather than fused. All four signals default to 0.0, so a caller that mistypes a
     parameter name would otherwise receive a confident "Normal" on a well that is flowing.
     """
+    pit_gain_bbl = _finite("pit_gain_bbl", pit_gain_bbl)
+    flow_diff_gpm = _finite("flow_diff_gpm", flow_diff_gpm)
+    gas_units_pct = _finite("gas_units_pct", gas_units_pct)
+    pwd_residual_sigma = _finite("pwd_residual_sigma", pwd_residual_sigma)
+    for name, value in (
+        ("hole_diameter_in", hole_diameter_in),
+        ("pipe_od_in", pipe_od_in),
+        ("kick_tolerance_volume_bbl", kick_tolerance_volume_bbl),
+    ):
+        if value is not None:
+            _finite(name, value)
+
     supplied = {
         "pit_gain_bbl": pit_gain_bbl,
         "flow_diff_gpm": flow_diff_gpm,
@@ -1215,6 +1476,22 @@ def ecd_assess(
     missing. No coefficients are shipped: an average expansion inside a fracture-gradient margin
     is a fabricated number.
     """
+    mud_weight_ppg = _finite("mud_weight_ppg", mud_weight_ppg)
+    tvd_ft = _finite("tvd_ft", tvd_ft)
+    annular_pressure_loss_psi = _finite("annular_pressure_loss_psi", annular_pressure_loss_psi)
+    for name, value in (
+        ("fracture_gradient_ppg", fracture_gradient_ppg),
+        ("downhole_density_ppg", downhole_density_ppg),
+        ("temperature_degf", temperature_degf),
+        ("thermal_expansion_per_degf", thermal_expansion_per_degf),
+        ("compressibility_per_psi", compressibility_per_psi),
+        ("annular_pressure_psi", annular_pressure_psi),
+        ("reference_temperature_degf", reference_temperature_degf),
+        ("reference_pressure_psi", reference_pressure_psi),
+    ):
+        if value is not None:
+            _finite(name, value)
+
     if mud_weight_ppg <= 0:
         raise ValueError(f"mud_weight_ppg must be positive ppg; got {mud_weight_ppg}")
     if tvd_ft <= 0:
@@ -1384,10 +1661,7 @@ def quality_floor_assess(
         raise ValueError("scores must be a non-empty list of quality scores in [0, 1]")
     values: list[float] = []
     for index, raw in enumerate(scores):
-        try:
-            value = float(raw)
-        except (TypeError, ValueError):
-            raise ValueError(f"score at index {index} is not a number: {raw!r}")
+        value = _finite(f"score at index {index}", raw)
         if not (0.0 <= value <= 1.0):
             raise ValueError(f"score at index {index} = {value} is outside [0, 1]")
         values.append(value)
@@ -1396,10 +1670,13 @@ def quality_floor_assess(
             f"need at least {QUALITY_FLOOR_MIN_SAMPLES} recorded sample scores to estimate a floor; "
             f"got {len(values)}"
         )
-    if not (1.0 <= float(percentile) <= 50.0):
+    percentile = _finite("percentile", percentile)
+    if not (1.0 <= percentile <= 50.0):
         raise ValueError(f"percentile must lie in [1, 50]; got {percentile}")
 
     probabilistic = safety_limits().get("probabilistic", {}) or {}
+    if current_floor is not None:
+        current_floor = _finite("current_floor", current_floor)
     floor = (
         float(current_floor)
         if current_floor is not None

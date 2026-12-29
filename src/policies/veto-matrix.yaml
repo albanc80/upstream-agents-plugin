@@ -52,7 +52,9 @@ tier_vs_veto: >
   Tier ranks proposals and breaks ties by composite confidence. Veto power is separate:
   only the three agents that override veto() can reject another agent's proposal. PWD and
   MWD sit at tier 1 with no veto, which is why the matrix distinguishes ranked_members
-  from veto_holders.
+  from veto_holders. Enforced by the server: each agent's tier is read from its contract in
+  src/agents (a claimed tier that differs is refused), and only the declared veto_holders
+  may veto.
 
 implementation_discrepancy:
   detail: >
@@ -82,9 +84,11 @@ negotiation:
     - ALTERNATIVE_GENERATION
     - CONSENSUS_CONFIRMATION
   contenders: [parameter_change]
+  accepted_action_types: [parameter_change, alert, advisory]   # compared exactly; anything else is refused
   outcomes:
     - CONSENSUS
     - SAFETY_VETO
+    - SAFETY_HOLD
     - DEADLOCK
     - TIMEOUT
 

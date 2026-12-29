@@ -147,7 +147,7 @@
         ]
       },
       "expect": { "outcome": "CONSENSUS", "winner.agent_id": "well-control-monitoring-agent" },
-      "why": "Only parameter_change proposals are arbitrated: an alert escalates on its own and never competes for the parameter slot. Confidence 0.95 loses to tier 1."
+      "why": "Parameter changes are ranked by the tier in each agent's contract; confidence 0.95 loses to tier 1. A tier-1 alert does not compete for the parameter slot but holds every lower-tier change (SAFETY_HOLD); here the safety agent's own parameter change wins."
     },
     {
       "id": "16 a veto re-enters with a safer alternative",

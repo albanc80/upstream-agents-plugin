@@ -332,7 +332,7 @@ def test_negotiation_veto_generates_alternative() -> None:
 def test_negotiation_deadlock_timeout_and_empty() -> None:
     dead = model.negotiate(
         [_p("drilling-optimization-agent", 4, 0.9, wob=30.0)],
-        [{"by_agent": "well-control-monitoring-agent", "priority_tier": 2, "target_proposal_id": "p0", "reason": "no"}],
+        [{"by_agent": "stuck-pipe-prevention-agent", "priority_tier": 2, "target_proposal_id": "p0", "reason": "no"}],
     )
     assert dead["outcome"] == "DEADLOCK"
     assert model.negotiate([_p("drilling-optimization-agent", 4, 0.9)], elapsed_ms=2000.0)["outcome"] == "TIMEOUT"
@@ -452,7 +452,7 @@ def test_ecd_requires_a_positive_tvd() -> None:
 def test_negotiation_refuses_an_unmatched_veto() -> None:
     """A veto pointed at the wrong id is dropped and its target wins unopposed."""
     proposals = [_p("drilling-optimization-agent", 4, 0.95, wob=38.0)]
-    vetoes = [{"by_agent": "stuck-pipe-prevention-agent", "priority_tier": 1,
+    vetoes = [{"by_agent": "stuck-pipe-prevention-agent", "priority_tier": 2,
                "target_proposal_id": "typo-id", "reason": "drag"}]
     with pytest.raises(ValueError, match="target_proposal_id not found"):
         model.negotiate(proposals, vetoes)

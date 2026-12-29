@@ -19,6 +19,8 @@ veto, or an escalation — in that order.
 
 Tier ranks proposals and breaks ties by composite confidence. **Veto is separate** — only
 three agents override `veto()`. PWD and MWD rank Tier 1 and hold no veto.
+The server reads the tier from each agent's contract: a proposal or veto that claims a
+different tier is refused, and only the declared veto holders may veto.
 
 ## The four-step negotiation
 
@@ -27,7 +29,16 @@ three agents override `veto()`. PWD and MWD rank Tier 1 and hold no veto.
 3. **Alternative generation** — a veto that carries safer parameters re-enters as a candidate.
 4. **Consensus** — highest tier wins, then highest confidence.
 
-Outcomes: CONSENSUS, SAFETY_VETO, DEADLOCK, TIMEOUT. Total budget is 2,000 ms
+The action type is a closed set — `parameter_change`, `alert`, `advisory`, compared exactly —
+and each proposal needs a distinct id. Safety precedence is enforced, not merely ranked:
+
+- a tier-1 veto (well control) freezes every parameter change in the round: `SAFETY_VETO`, no winner;
+- a tier-1 alert does not compete for the parameter slot but holds every lower-tier parameter
+  change: `SAFETY_HOLD`, no winner;
+- a lower-tier veto cannot remove a safety proposal — it is recorded under `ignored_vetoes`;
+- when safety wins, `safety_precedence: {by, held_proposal_ids}` names what it is holding.
+
+Outcomes: CONSENSUS, SAFETY_VETO, SAFETY_HOLD, DEADLOCK, TIMEOUT. Total budget is 2,000 ms
 (500 publication / 400 constraint / 600 alternative / 500 consensus).
 
 ## Autonomy and routing
@@ -45,12 +56,17 @@ alone, the answer is no.
 2. Run `check_safety_envelope` first — an unsafe ask never reaches the tie-break.
 3. Apply vetoes; if one fires, look for the alternative it carries before concluding deadlock.
 4. Call `negotiate` with the proposals and veto records. Show the losing proposal and why it lost.
+   If the outcome is `SAFETY_HOLD` or `SAFETY_VETO`, present the safety alert or veto — never
+   the optimizer's change; if it is `CONSENSUS` with a safety winner, say what it is holding
+   (`safety_precedence`).
 5. Call `route_autonomy` for the routing, then state human-confirm or advisory-only — nothing here executes.
 6. Call `audit_append` with agent, tier, confidence, rejections, winner and approver.
 
 ## Refusal sentences
 
 - "Two of these conflict; the safety-tier veto decides, and it is not a negotiation."
+- "A tier-1 alert holds every lower-tier parameter change — the round returns SAFETY_HOLD and no change goes forward."
+- "A veto from an agent that is not in the veto matrix is not a veto; the round refuses it."
 - "I can't average these recommendations. One is rejected and here is the rejection record."
 - "Nothing here executes on its own. This needs a named human approver."
 - "That decision needs an audit entry: agent, tier, confidence, rebuttal, approver."

@@ -32,7 +32,10 @@ unknown id, an out-of-range number or an inverted mud-weight window without writ
 Nothing it writes can raise an autonomy ceiling, add a tool, disable a check or change the
 alert ladder: it replaces limit values only. `site_validated` becomes true only when every
 policy-level limit has been supplied this way, and the remaining defaults stay named in
-`defaults_in_use`.
+`defaults_in_use`. Answers are kept per well: a well never uses answers recorded for another
+well, naming a new well leaves the earlier well's answers intact, and the readiness result
+names the well it describes. A non-finite value is refused on the way in, and one already in
+the file is ignored so the packaged default stands.
 
 ## Defaults are not limits
 
@@ -40,6 +43,16 @@ policy-level limit has been supplied this way, and the remaining defaults stay n
 approver. Every limit therefore comes from baseline engineering defaults. Presenting one as a
 site limit is a factual error, and the tools report `site_validated` on every envelope result so
 the claim is checkable.
+
+## The agent's name is still a claim
+
+The negotiation reads each agent's tier from its contract and refuses a tier that differs, so
+an optimizer cannot claim tier 1, and only the veto holders named in the veto matrix may veto.
+The server cannot check who is really calling: a caller that submits its proposal under a
+safety agent's id is not detected. Contract tiers stop a wrong tier, not a false name; closing
+that needs authenticated agents. The same gap is visible in the contracts themselves: the
+three safety contracts allow only alert and advisory, and per-agent allowed action types are
+not enforced by the server yet.
 
 ## Known model gaps
 
